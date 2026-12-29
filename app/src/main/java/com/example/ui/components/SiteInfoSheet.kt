@@ -1,0 +1,324 @@
+package com.example.ui.components
+
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.DeleteOutline
+import androidx.compose.material.icons.outlined.Lock
+import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.SaveAlt
+import androidx.compose.material.icons.outlined.Share
+import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.VolumeOff
+import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material.icons.outlined.WarningAmber
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Home
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.data.BrowserTab
+import com.example.data.MOBCOB_HOME_URL
+import com.example.data.SiteCertificateInfo
+import com.example.engine.RiskLevel
+import com.example.engine.SecurityScanner
+import com.example.engine.UrlHelper
+import com.example.ui.theme.SecureGreen
+import com.example.ui.theme.Space
+import com.example.ui.theme.WarningAmber
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SiteInfoSheet(
+    tab: BrowserTab,
+    certInfo: SiteCertificateInfo,
+    effectiveJsEnabled: Boolean,
+    effectiveCookiesEnabled: Boolean,
+    effectiveAdBlockEnabled: Boolean,
+    onToggleSiteJs: (Boolean) -> Unit,
+    onToggleSiteCookies: (Boolean) -> Unit,
+    onToggleSiteAdBlock: (Boolean) -> Unit,
+    onToggleDesktop: () -> Unit,
+    onClearSiteData: () -> Unit,
+    onCopyUrl: () -> Unit,
+    onShare: () -> Unit,
+    onSaveOffline: () -> Unit,
+    onDismiss: () -> Unit,
+    onToggleMute: () -> Unit = {}
+) {
+    val isInternal = UrlHelper.isInternalUrl(tab.url)
+    val isHome = tab.url == MOBCOB_HOME_URL
+    val assessment = remember(tab.url, tab.blockedCount) {
+        SecurityScanner.scanUrl(tab.url, tab.blockedCount)
+    }
+    val riskAccent = when (assessment.level) {
+        RiskLevel.DANGER -> Color(0xFFDC2626)
+        RiskLevel.CAUTION -> WarningAmber
+        RiskLevel.SAFE -> SecureGreen
+    }
+
+    ModalBottomSheet(
+        onDismissRequest = onDismiss,
+        containerColor = MaterialTheme.colorScheme.surface
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .navigationBarsPadding()
+                .padding(horizontal = Space.md)
+                .padding(bottom = Space.md),
+            verticalArrangement = Arrangement.spacedBy(Space.md)
+        ) {
+            // Connection & domain header
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(Space.md),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = riskAccent.copy(alpha = 0.14f),
+                    modifier = Modifier.size(44.dp)
+                ) {
+                    Icon(
+                        imageVector = when {
+                            isHome -> Icons.Rounded.Home
+                            assessment.level != RiskLevel.SAFE -> Icons.Outlined.WarningAmber
+                            certInfo.isSecure -> Icons.Outlined.Lock
+                            else -> Icons.Outlined.LockOpen
+                        },
+                        contentDescription = null,
+                        tint = riskAccent,
+                        modifier = Modifier.padding(10.dp)
+                    )
+                }
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = if (isHome) "Mobcob Homepage" else certInfo.host,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Text(
+                        text = if (isHome) "Built-in Start Page · Safe (no HTTP network)" else certInfo.connectionLabel,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = riskAccent
+                    )
+                }
+            }
+
+            // On-device heuristic security assessment card
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = riskAccent.copy(alpha = 0.10f),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .border(1.dp, riskAccent.copy(alpha = 0.30f), RoundedCornerShape(14.dp))
+            ) {
+                Column(
+                    modifier = Modifier.padding(Space.md),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Icon(
+                            imageVector = if (assessment.level == RiskLevel.SAFE) Icons.Rounded.CheckCircle else Icons.Outlined.WarningAmber,
+                            contentDescription = null,
+                            tint = riskAccent,
+                            modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                            text = assessment.summary,
+                            style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                            color = riskAccent
+                        )
+                    }
+                    if (isInternal) {
+                        Text(
+                            text = "Runs locally inside Mobcob Browser with zero external HTTP traffic or tracking.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    } else if (assessment.reasons.isNotEmpty()) {
+                        assessment.reasons.forEach { reason ->
+                            Text(
+                                text = "• $reason",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = "Local link & script checks found no obvious phishing or suspicious patterns.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                }
+            }
+
+            // Certificate details card
+            if (certInfo.issuedTo.isNotBlank() || certInfo.issuedBy.isNotBlank()) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                ) {
+                    Column(
+                        modifier = Modifier.padding(Space.md),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text("TLS Certificate", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.primary)
+                        if (certInfo.issuedTo.isNotBlank()) {
+                            CertRow("Issued to", certInfo.issuedTo)
+                        }
+                        if (certInfo.issuedBy.isNotBlank()) {
+                            CertRow("Issued by", certInfo.issuedBy)
+                        }
+                        if (certInfo.validFrom.isNotBlank() && certInfo.validUntil.isNotBlank()) {
+                            CertRow("Valid", "${certInfo.validFrom} – ${certInfo.validUntil}")
+                        }
+                    }
+                }
+            }
+
+            // Shield count summary
+            Surface(
+                shape = RoundedCornerShape(14.dp),
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Row(
+                    modifier = Modifier.padding(Space.md),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(Space.sm)
+                ) {
+                    Icon(Icons.Outlined.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                    Text(
+                        text = "${tab.blockedCount} ads & trackers blocked on this tab",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                    )
+                }
+            }
+
+            // Per-site controls
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                SiteToggleRow("Ad & tracker blocker", "Filter ads and analytics for this site", effectiveAdBlockEnabled, onToggleSiteAdBlock)
+                SiteToggleRow("JavaScript for this site", "Allow interactive scripts & web apps", effectiveJsEnabled, onToggleSiteJs)
+                SiteToggleRow("Cookies for this site", "Blocked by default for privacy", effectiveCookiesEnabled, onToggleSiteCookies)
+                SiteToggleRow("Mute page audio", "Silence videos and music on this tab", tab.isMuted) { onToggleMute() }
+                SiteToggleRow("Desktop layout", "Request desktop viewport", tab.isDesktopMode) { onToggleDesktop() }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+            // Quick actions
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(Space.sm)
+            ) {
+                SiteActionChip(Icons.Outlined.ContentCopy, "Copy", { onDismiss(); onCopyUrl() }, Modifier.weight(1f))
+                SiteActionChip(Icons.Outlined.Share, "Share", { onDismiss(); onShare() }, Modifier.weight(1f))
+                SiteActionChip(Icons.Outlined.SaveAlt, "Offline", { onDismiss(); onSaveOffline() }, Modifier.weight(1f))
+                SiteActionChip(Icons.Outlined.DeleteOutline, "Reset", { onDismiss(); onClearSiteData() }, Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun CertRow(label: String, value: String) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(label, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(
+            value,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.padding(start = Space.md)
+        )
+    }
+}
+
+@Composable
+private fun SiteToggleRow(
+    title: String,
+    subtitle: String,
+    checked: Boolean,
+    onCheckedChange: (Boolean) -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(10.dp))
+            .clickable { onCheckedChange(!checked) }
+            .padding(vertical = 4.dp, horizontal = 2.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Column(modifier = Modifier.weight(1f)) {
+            Text(title, style = MaterialTheme.typography.bodyMedium)
+            Text(subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+        Switch(checked = checked, onCheckedChange = onCheckedChange)
+    }
+}
+
+@Composable
+private fun SiteActionChip(
+    icon: androidx.compose.ui.graphics.vector.ImageVector,
+    label: String,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = RoundedCornerShape(16.dp),
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        modifier = modifier
+            .height(62.dp)
+            .clip(RoundedCornerShape(16.dp))
+            .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(16.dp))
+            .bouncePress(pressedScale = 0.92f, enableHaptic = true, onClick = onClick)
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center
+        ) {
+            IconBadge(icon, MaterialTheme.colorScheme.primary, badgeSize = 28.dp, iconSize = 16.dp, cornerRadius = 9.dp)
+            Spacer(modifier = Modifier.height(4.dp))
+            Text(label, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
+        }
+    }
+}

@@ -1,0 +1,280 @@
+package com.example.ui.components
+
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.CloseFullscreen
+import androidx.compose.material.icons.rounded.OpenInFull
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.ui.theme.Space
+
+/**
+ * Resizable Split-Screen tool dock so users keep viewing and scrolling the live webpage
+ * while using DevTools, Bookmarks, History, Downloads, Settings, Docs, APIs, Passwords, or Reader.
+ * - Portrait / compact: webpage on top, tool pane on bottom (draggable 28%..94%).
+ * - Wide / tablet: webpage on left, tool pane on right (draggable 30%..68%).
+ * - One-tap Half <-> Full toggle + instant Close.
+ */
+@Composable
+fun SplitToolDock(
+    title: String,
+    icon: ImageVector,
+    accent: Color,
+    isExpandedScreen: Boolean,
+    totalDimensionPx: Float,
+    isFullscreen: Boolean,
+    onToggleFullscreen: () -> Unit,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+    content: @Composable () -> Unit
+) {
+    var splitFraction by remember(isExpandedScreen) {
+        mutableFloatStateOf(if (isExpandedScreen) 0.45f else 0.50f)
+    }
+    val targetFraction = if (isFullscreen && !isExpandedScreen) 1f else if (isFullscreen) 0.92f else splitFraction
+    val animatedFraction by animateFloatAsState(
+        targetValue = targetFraction,
+        animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
+        label = "split_fraction"
+    )
+
+    val containerShape = if (isExpandedScreen) {
+        RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp)
+    } else if (isFullscreen) {
+        RoundedCornerShape(0.dp)
+    } else {
+        RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
+    }
+
+    val safeFrac = animatedFraction.coerceIn(0.28f, 1f)
+    val sizingModifier = if (isExpandedScreen) {
+        Modifier
+            .fillMaxHeight()
+            .fillMaxWidth(safeFrac)
+    } else {
+        Modifier
+            .fillMaxWidth()
+            .fillMaxHeight(safeFrac)
+    }
+
+    Surface(
+        shape = containerShape,
+        color = MaterialTheme.colorScheme.background,
+        shadowElevation = 10.dp,
+        modifier = modifier
+            .then(sizingModifier)
+            .border(
+                width = if (isFullscreen && !isExpandedScreen) 0.dp else 1.dp,
+                color = MaterialTheme.colorScheme.outlineVariant,
+                shape = containerShape
+            )
+            .clip(containerShape)
+            .clipToBounds()
+    ) {
+        CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
+            if (isExpandedScreen) {
+                Row(modifier = Modifier.fillMaxSize()) {
+                    // Vertical resize drag handle for tablet / wide landscape
+                    Box(
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .width(14.dp)
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .pointerInput(totalDimensionPx) {
+                                detectHorizontalDragGestures { _, dragAmount ->
+                                    if (!isFullscreen && totalDimensionPx > 1f) {
+                                        splitFraction = (splitFraction - dragAmount / totalDimensionPx).coerceIn(0.28f, 0.72f)
+                                    }
+                                }
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(4.dp)
+                                .height(42.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.outlineVariant)
+                        )
+                    }
+                    Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                        SplitDockHeader(
+                            title = title,
+                            icon = icon,
+                            accent = accent,
+                            showDragPill = false,
+                            isFullscreen = isFullscreen,
+                            onToggleFullscreen = onToggleFullscreen,
+                            onClose = onClose
+                        )
+                        Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+                            content()
+                        }
+                    }
+                }
+            } else {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // Horizontal drag bar + compact control header for portrait phones
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+                            .pointerInput(totalDimensionPx) {
+                                detectVerticalDragGestures { _, dragAmount ->
+                                    if (totalDimensionPx > 1f) {
+                                        if (isFullscreen && dragAmount > 14f) {
+                                            onToggleFullscreen()
+                                        } else if (!isFullscreen) {
+                                            splitFraction = (splitFraction - dragAmount / totalDimensionPx).coerceIn(0.28f, 0.90f)
+                                        }
+                                    }
+                                }
+                            }
+                    ) {
+                        SplitDockHeader(
+                            title = title,
+                            icon = icon,
+                            accent = accent,
+                            showDragPill = true,
+                            isFullscreen = isFullscreen,
+                            onToggleFullscreen = onToggleFullscreen,
+                            onClose = onClose
+                        )
+                    }
+                    Box(modifier = Modifier.weight(1f).fillMaxWidth().clipToBounds()) {
+                        content()
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SplitDockHeader(
+    title: String,
+    icon: ImageVector,
+    accent: Color,
+    showDragPill: Boolean,
+    isFullscreen: Boolean,
+    onToggleFullscreen: () -> Unit,
+    onClose: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .background(MaterialTheme.colorScheme.surfaceContainerLow),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        if (showDragPill) {
+            Spacer(modifier = Modifier.height(6.dp))
+            Box(
+                modifier = Modifier
+                    .width(40.dp)
+                    .height(4.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
+            )
+        }
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(48.dp)
+                .padding(start = Space.md, end = Space.xs),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(Space.sm)
+        ) {
+            IconBadge(icon, accent, badgeSize = 26.dp, iconSize = 15.dp, cornerRadius = 8.dp)
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
+            )
+            Surface(
+                shape = RoundedCornerShape(99.dp),
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier
+                    .height(28.dp)
+                    .padding(end = 2.dp)
+            ) {
+                Box(
+                    modifier = Modifier.padding(horizontal = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Text(
+                        text = if (isFullscreen) "Full" else "Split",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+            }
+            IconButton(
+                onClick = onToggleFullscreen,
+                modifier = Modifier.testTag("split_toggle_expand")
+            ) {
+                Icon(
+                    imageVector = if (isFullscreen) Icons.Rounded.CloseFullscreen else Icons.Rounded.OpenInFull,
+                    contentDescription = if (isFullscreen) "Half screen" else "Expand full",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            IconButton(
+                onClick = onClose,
+                modifier = Modifier.testTag("split_close")
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Close,
+                    contentDescription = "Close panel",
+                    tint = MaterialTheme.colorScheme.onSurface,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
+    }
+}

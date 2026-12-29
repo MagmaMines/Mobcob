@@ -1,0 +1,6 @@
+{
+  "name": "Mobcob Browser",
+  "description": "Fast, customizable Android web browser by Fons Publicus Org featuring advanced tab management, offline archiving, full web API support, and an integrated WebAssembly Python Lab with NumPy, Pandas, and Polars.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
