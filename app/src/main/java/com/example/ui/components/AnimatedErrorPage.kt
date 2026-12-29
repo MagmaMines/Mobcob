@@ -29,6 +29,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.rounded.ArrowBack
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -304,11 +305,22 @@ fun AnimatedErrorPage(
                         ) {
                             Button(
                                 onClick = onRetry,
-                                modifier = Modifier.weight(1f).height(48.dp)
+                                enabled = !error.isRetrying,
+                                modifier = Modifier.weight(1f).height(48.dp).testTag("error_retry_button")
                             ) {
-                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text("Retry")
+                                if (error.isRetrying) {
+                                    CircularProgressIndicator(
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.size(8.dp))
+                                    Text("Retrying…")
+                                } else {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.size(6.dp))
+                                    Text("Retry")
+                                }
                             }
                             OutlinedButton(
                                 onClick = onOpenOffline,
@@ -326,11 +338,22 @@ fun AnimatedErrorPage(
                         ) {
                             Button(
                                 onClick = onRetry,
+                                enabled = !error.isRetrying,
                                 modifier = Modifier.weight(1f).height(48.dp).testTag("error_retry_button")
                             ) {
-                                Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
-                                Spacer(modifier = Modifier.size(6.dp))
-                                Text("Reload")
+                                if (error.isRetrying) {
+                                    CircularProgressIndicator(
+                                        color = MaterialTheme.colorScheme.onPrimary,
+                                        strokeWidth = 2.dp,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.size(8.dp))
+                                    Text("Reloading…")
+                                } else {
+                                    Icon(Icons.Outlined.Refresh, contentDescription = null, modifier = Modifier.size(18.dp))
+                                    Spacer(modifier = Modifier.size(6.dp))
+                                    Text("Reload")
+                                }
                             }
                             OutlinedButton(
                                 onClick = onGoHome,

@@ -45,10 +45,26 @@ class MainActivity : ComponentActivity() {
     }
 
     private fun handleIncomingIntent(intent: Intent?) {
-        if (intent?.action == Intent.ACTION_VIEW) {
-            val url = intent.dataString
-            if (!url.isNullOrBlank()) {
-                browserViewModel.createNewTab(url = url, switchTo = true)
+        when (intent?.action) {
+            Intent.ACTION_VIEW -> {
+                val url = intent.dataString
+                if (!url.isNullOrBlank()) {
+                    browserViewModel.createNewTab(url = url, switchTo = true)
+                }
+            }
+            Intent.ACTION_SEND -> {
+                val shared = intent.getStringExtra(Intent.EXTRA_TEXT)?.trim()
+                if (!shared.isNullOrBlank()) {
+                    val urlMatch = Regex("https?://\\S+", RegexOption.IGNORE_CASE).find(shared)?.value
+                    val cfg = browserViewModel.settings.value
+                    val resolved = UrlHelper.resolveUserInput(
+                        rawInput = urlMatch ?: shared,
+                        searchEngineId = cfg.searchEngine,
+                        customSearchTemplate = cfg.customSearchTemplate,
+                        httpsOnly = cfg.httpsOnlyMode
+                    )
+                    browserViewModel.createNewTab(url = resolved, switchTo = true)
+                }
             }
         }
     }
@@ -64,7 +80,7 @@ class MainActivity : ComponentActivity() {
         if (UrlHelper.isInternalUrl(tab.url)) return
         val menu = mode.menu ?: return
         if (menu.findItem(READ_ALOUD_MENU_ID) == null) {
-            val item = menu.add(Menu.NONE, READ_ALOUD_MENU_ID, 2, "Read Aloud")
+            val item = menu.add(Menu.NONE, READ_ALOUD_MENU_ID, 100, "Read Aloud")
             item.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
             item.setOnMenuItemClickListener {
                 browserViewModel.readSelectedTextFromActiveWebView()

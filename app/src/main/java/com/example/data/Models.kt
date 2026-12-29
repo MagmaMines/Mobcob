@@ -83,23 +83,10 @@ data class PageAudioState(
     val statusNote: String = ""
 )
 
-data class WebMediaState(
-    val hasMedia: Boolean = false,
-    val isDismissed: Boolean = false,
-    val isPlaying: Boolean = false,
-    val isMuted: Boolean = false,
-    val isVideo: Boolean = false,
-    val title: String = "",
-    val artist: String = "",
-    val currentTimeSec: Float = 0f,
-    val durationSec: Float = 0f,
-    val playbackRate: Float = 1.0f
-)
-
 enum class PageErrorKind {
     NONE,
-    NOT_FOUND_404,
     OFFLINE,
+    NOT_FOUND_404,
     HTTPS_BLOCKED,
     RENDERER_CRASH,
     GENERIC
@@ -109,7 +96,8 @@ data class PageErrorState(
     val kind: PageErrorKind = PageErrorKind.NONE,
     val message: String = "",
     val failedUrl: String = "",
-    val httpCode: Int = 0
+    val httpCode: Int = 0,
+    val isRetrying: Boolean = false
 )
 
 data class SiteCertificateInfo(
@@ -127,7 +115,6 @@ data class SiteCertificateInfo(
 
 enum class ContextTargetKind {
     LINK,
-    BUTTON,
     IMAGE,
     VIDEO,
     AUDIO
@@ -276,7 +263,6 @@ data class BrowserSettings(
     val blockAutoplay: Boolean = true,
     val webrtcPrivacyMode: Boolean = true,
     val adBlockerEnabled: Boolean = true,
-    val smartViewportLoading: Boolean = true,
     val trackerShield: Boolean = true,
     val offlineFirstMode: Boolean = false,
     val desktopModeDefault: Boolean = false,
@@ -297,15 +283,14 @@ data class BrowserSettings(
     val wallpaperCropOffsetY: Float = 0f,
     val wallpaperDimAlpha: Float = 0.28f,
     val offscreenPreRaster: Boolean = true,
-    val dnsPreconnect: Boolean = true,
     val liteDataSaver: Boolean = false,
     val encryptHistoryAtRest: Boolean = true,
     val wipeCookiesOnExit: Boolean = false,
     val stripTrackingOnCopy: Boolean = true,
     val oledDarkMode: Boolean = false,
-    val blockThirdPartyScripts: Boolean = false,
     val grayscaleMode: Boolean = false,
-    val linkClickPanelEnabled: Boolean = false
+    val safetyAlertsEnabled: Boolean = false,
+    val openLinksInApps: Boolean = true
 )
 
 enum class WebJsDialogKind { ALERT, CONFIRM, PROMPT, BEFORE_UNLOAD }
@@ -317,31 +302,6 @@ data class WebJsDialogState(
     val originHost: String,
     val message: String,
     val defaultValue: String = ""
-)
-
-data class WebSelectOption(
-    val index: Int,
-    val label: String,
-    val group: String = "",
-    val selected: Boolean = false,
-    val disabled: Boolean = false
-)
-
-data class WebSelectPickerState(
-    val token: String,
-    val tabId: String,
-    val title: String,
-    val host: String,
-    val options: List<WebSelectOption>
-)
-
-data class WebInputFocusState(
-    val isFocused: Boolean = false,
-    val tabId: String = "",
-    val inputType: String = "text",
-    val fieldLabel: String = "",
-    val hasPrev: Boolean = false,
-    val hasNext: Boolean = false
 )
 
 data class PendingDownloadWarning(

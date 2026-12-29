@@ -2,10 +2,14 @@ package com.example.viewmodel
 
 import android.app.Application
 import android.app.DownloadManager
+import android.content.ContentValues
 import android.content.Context
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.provider.MediaStore
+import android.util.Base64
 import android.view.View
 import android.webkit.GeolocationPermissions
 import android.webkit.JsPromptResult
@@ -14,6 +18,7 @@ import android.webkit.PermissionRequest
 import android.webkit.URLUtil
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ActiveOverlay
@@ -39,7 +44,6 @@ import com.example.data.OfflineArchiveEntity
 import com.example.data.OmniboxSuggestion
 import com.example.data.HomepageWallpaper
 import com.example.data.PageAudioState
-import com.example.data.WebMediaState
 import com.example.data.PageErrorKind
 import com.example.data.PageErrorState
 import com.example.data.PagePerfSnapshot
@@ -54,11 +58,8 @@ import com.example.data.SitePermissionEntity
 import com.example.data.StorageItem
 import com.example.data.TabAutoDelete
 import com.example.data.ThemePalette
-import com.example.data.WebInputFocusState
 import com.example.data.WebJsDialogKind
 import com.example.data.WebJsDialogState
-import com.example.data.WebSelectOption
-import com.example.data.WebSelectPickerState
 import com.example.engine.BrowserWorkerPool
 import com.example.engine.MobcobWebViewFactory
 import com.example.engine.PageAudioEngine
@@ -82,6 +83,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 data class SnackbarEvent(
     val message: String,
@@ -92,7 +94,7 @@ data class SnackbarEvent(
 
 data class RuntimePermissionsRequest(
     val permissions: Array<String>,
-    val onResult: (Boolean) -> Unit
+    val onResult: (Map<String, Boolean>) -> Unit
 )
 
 data class WashOverlayState(
@@ -189,8 +191,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val runtimePermissionRequest: StateFlow<RuntimePermissionsRequest?> = _runtimePermissionRequest.asStateFlow()
 
     private var pendingFileChooserCallback: ValueCallback<Array<Uri>>? = null
-    private val _fileChooserTrigger = MutableSharedFlow<Array<String>>(extraBufferCapacity = 1)
-    val fileChooserTrigger: SharedFlow<Array<String>> = _fileChooserTrigger.asSharedFlow()
+    private val _fileChooserTrigger = MutableSharedFlow<MobcobWebViewFactory.FileChooserRequest>(extraBufferCapacity = 1)
+    val fileChooserTrigger: SharedFlow<MobcobWebViewFactory.FileChooserRequest> = _fileChooserTrigger.asSharedFlow()
 
     private val _diagnostics = MutableStateFlow<List<ApiDiagnosticItem>>(emptyList())
     val diagnostics: StateFlow<List<ApiDiagnosticItem>> = _diagnostics.asStateFlow()
@@ -222,9 +224,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _pageAudio = MutableStateFlow(PageAudioState())
     val pageAudio: StateFlow<PageAudioState> = _pageAudio.asStateFlow()
 
-    private val _webMedia = MutableStateFlow(WebMediaState())
-    val webMedia: StateFlow<WebMediaState> = _webMedia.asStateFlow()
-
     // Built-in Developer Tools state
     private val _consoleLogs = MutableStateFlow<List<ConsoleLogEntry>>(emptyList())
     val consoleLogs: StateFlow<List<ConsoleLogEntry>> = _consoleLogs.asStateFlow()
@@ -244,23 +243,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _pendingDownloadWarning = MutableStateFlow<PendingDownloadWarning?>(null)
     val pendingDownloadWarning: StateFlow<PendingDownloadWarning?> = _pendingDownloadWarning.asStateFlow()
 
-    private val _dismissedRiskUrl = MutableStateFlow<String?>(null)
-    val dismissedRiskUrl: StateFlow<String?> = _dismissedRiskUrl.asStateFlow()
+    private val _dismissedRiskKeys = MutableStateFlow<Set<String>>(emptySet())
+    val dismissedRiskKeys: StateFlow<Set<String>> = _dismissedRiskKeys.asStateFlow()
 
-    // Apple-style in-web UI states (JS dialogs, HTML <select> picker, Safari input accessory bar)
+    // Frosted in-web UI state for JS dialogs
     private val _jsDialog = MutableStateFlow<WebJsDialogState?>(null)
     val jsDialog: StateFlow<WebJsDialogState?> = _jsDialog.asStateFlow()
     private var pendingJsResult: JsResult? = null
     private var pendingJsPromptResult: JsPromptResult? = null
 
-    private val _selectPicker = MutableStateFlow<WebSelectPickerState?>(null)
-    val selectPicker: StateFlow<WebSelectPickerState?> = _selectPicker.asStateFlow()
-
-    private val _inputFocus = MutableStateFlow(WebInputFocusState())
-    val inputFocus: StateFlow<WebInputFocusState> = _inputFocus.asStateFlow()
-
     private val undoneArchiveIds: MutableSet<Long> = java.util.Collections.synchronizedSet(mutableSetOf())
-    private val bypassedLinkUrls = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val cacheBypassReloadTabs: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
+    private val loadHadErrorTabs = ConcurrentHashMap<String, Boolean>()
+    private var activeMediaPermissionRequest: PermissionRequest? = null
+    private var activeGeolocationOrigin: String? = null
 
     private val _snackbar = MutableSharedFlow<SnackbarEvent>(extraBufferCapacity = 4)
     val snackbar: SharedFlow<SnackbarEvent> = _snackbar.asSharedFlow()
@@ -338,14 +334,26 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     val webCallbacks: MobcobWebViewFactory.WebCallbacks = object : MobcobWebViewFactory.WebCallbacks {
         override fun onPageStarted(tabId: String, url: String) {
+            loadHadErrorTabs[tabId] = false
             updateTab(tabId) {
+                val prevHost = UrlHelper.displayHost(it.url)
+                val nextHost = UrlHelper.displayHost(url)
+                val resetBlocked = prevHost.isNotBlank() && nextHost.isNotBlank() && prevHost != nextHost
+                val keepRetryingBanner = it.errorState.kind != PageErrorKind.NONE && it.errorState.isRetrying
                 it.copy(
                     url = url,
                     isLoading = true,
                     progress = 10,
-                    errorState = PageErrorState(),
+                    blockedCount = if (resetBlocked) 0 else it.blockedCount,
+                    errorState = if (keepRetryingBanner) it.errorState else PageErrorState(),
                     isOfflineArchive = url.startsWith("file://") && url.endsWith(".mht")
                 )
+            }
+        }
+
+        override fun onPageCommitVisible(tabId: String, url: String) {
+            if (loadHadErrorTabs[tabId] != true && !url.startsWith("chrome-error://", ignoreCase = true)) {
+                updateTab(tabId) { it.copy(errorState = PageErrorState()) }
             }
         }
 
@@ -356,22 +364,34 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             canBack: Boolean,
             canForward: Boolean
         ) {
+            val hadError = loadHadErrorTabs[tabId] == true || url.startsWith("chrome-error://", ignoreCase = true)
             val tab = _tabs.value.firstOrNull { it.id == tabId }
-            val safeTitle = title.ifBlank { UrlHelper.displayHost(url) }
+            val isErrorPage = hadError || (tab?.errorState?.kind != null && tab.errorState.kind != PageErrorKind.NONE && !tab.errorState.isRetrying)
+            val displayUrl = if (url.startsWith("chrome-error://", ignoreCase = true)) {
+                tab?.errorState?.failedUrl?.ifBlank { tab.url } ?: tab?.url.orEmpty()
+            } else {
+                url
+            }
+            val safeTitle = if (url.startsWith("chrome-error://", ignoreCase = true)) {
+                tab?.title?.takeIf { it.isNotBlank() } ?: UrlHelper.displayHost(displayUrl)
+            } else {
+                title.ifBlank { UrlHelper.displayHost(displayUrl) }
+            }
             updateTab(tabId) {
                 it.copy(
-                    url = url,
+                    url = displayUrl,
                     title = safeTitle,
                     isLoading = false,
                     progress = 100,
                     canGoBack = canBack,
                     canGoForward = canForward,
+                    errorState = if (!isErrorPage) PageErrorState() else it.errorState.copy(isRetrying = false),
                     lastUpdated = System.currentTimeMillis()
                 )
             }
-            if (tab != null && !tab.isPrivate && tab.errorState.kind == PageErrorKind.NONE) {
+            if (tab != null && !tab.isPrivate && !isErrorPage) {
                 viewModelScope.launch {
-                    repository.recordHistory(safeTitle, url, settings.value.encryptHistoryAtRest)
+                    repository.recordHistory(safeTitle, displayUrl, settings.value.encryptHistoryAtRest)
                 }
             }
         }
@@ -389,7 +409,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
 
         override fun onPageError(tabId: String, error: PageErrorState) {
-            updateTab(tabId) { it.copy(isLoading = false, errorState = error) }
+            loadHadErrorTabs[tabId] = true
+            updateTab(tabId) { it.copy(isLoading = false, errorState = error.copy(isRetrying = false)) }
         }
 
         override fun onTrackerBlocked(tabId: String) {
@@ -438,10 +459,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             hideFullscreenView()
         }
 
-        override fun onFileChooser(callback: ValueCallback<Array<Uri>>, acceptTypes: Array<String>) {
+        override fun onFileChooser(callback: ValueCallback<Array<Uri>>, request: MobcobWebViewFactory.FileChooserRequest) {
             pendingFileChooserCallback?.onReceiveValue(null)
             pendingFileChooserCallback = callback
-            _fileChooserTrigger.tryEmit(acceptTypes)
+            _fileChooserTrigger.tryEmit(request)
         }
 
         override fun onDownload(
@@ -454,12 +475,33 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             requestDownload(url, contentDisposition, mimeType, contentLength)
         }
 
+        override fun onBlobDownloadData(dataUrl: String, fileName: String, mimeType: String) {
+            handleBlobDownloadData(dataUrl, fileName, mimeType)
+        }
+
         override fun onGeolocationRequest(origin: String, callback: GeolocationPermissions.Callback) {
             handleGeolocationRequest(origin, callback)
         }
 
+        override fun onGeolocationPermissionsHidePrompt() {
+            activeGeolocationOrigin = null
+            if (_pendingPermissionPrompt.value?.permissionType == "LOCATION") {
+                _pendingPermissionPrompt.value = null
+            }
+        }
+
         override fun onMediaPermissionRequest(request: PermissionRequest) {
             handleMediaPermissionRequest(request)
+        }
+
+        override fun onPermissionRequestCanceled(request: PermissionRequest) {
+            if (activeMediaPermissionRequest === request) {
+                activeMediaPermissionRequest = null
+                val type = _pendingPermissionPrompt.value?.permissionType
+                if (type == "CAMERA" || type == "MICROPHONE" || type == "CAMERA_MIC") {
+                    _pendingPermissionPrompt.value = null
+                }
+            }
         }
 
         override fun onRendererCrash(tabId: String) {
@@ -503,16 +545,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         override fun isHttpOnceAllowed(url: String): Boolean {
             return url in httpOnceAllowlist
         }
-
-        override fun consumeLinkPanelBypass(url: String): Boolean {
-            val now = System.currentTimeMillis()
-            val normalized = url.trim().trimEnd('/')
-            bypassedLinkUrls.entries.removeIf { now - it.value > 3500L }
-            val ts = bypassedLinkUrls.remove(url) ?: bypassedLinkUrls.remove(normalized)
-            return ts != null && (now - ts <= 3500L)
-        }
-
-        override fun getWebAccentHex(): String = resolveWebAccentHex(settings.value)
 
         override fun onJsAlert(tabId: String, url: String, message: String, result: JsResult): Boolean {
             cancelPendingJsDialog()
@@ -569,33 +601,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             return true
         }
 
-        override fun onSelectPickerRequested(tabId: String, json: String) {
-            if (tabId != _activeTabId.value) return
-            val parsed = parseSelectPickerJson(tabId, json) ?: return
-            _selectPicker.value = parsed
-        }
-
-        override fun onInputFocusChanged(tabId: String, json: String) {
-            if (tabId != _activeTabId.value) return
-            runCatching {
-                val obj = org.json.JSONObject(json)
-                val focused = obj.optBoolean("focused", false)
-                _inputFocus.value = if (focused) {
-                    WebInputFocusState(
-                        isFocused = true,
-                        tabId = tabId,
-                        inputType = obj.optString("inputType", "text"),
-                        fieldLabel = obj.optString("fieldLabel", ""),
-                        hasPrev = obj.optBoolean("hasPrev", false),
-                        hasNext = obj.optBoolean("hasNext", false)
-                    )
-                } else {
-                    WebInputFocusState()
-                }
-            }.onFailure {
-                _inputFocus.value = WebInputFocusState()
-            }
-        }
+        override fun consumeCacheBypass(tabId: String): Boolean =
+            cacheBypassReloadTabs.remove(tabId)
     }
 
     init {
@@ -603,20 +610,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         BrowserWorkerPool.ensureNotificationChannel(application)
         viewModelScope.launch {
             settings.collect { cfg ->
-                webViewPool.applySettingsAll(cfg, _tabs.value, _activeTabId.value, resolveWebAccentHex(cfg))
+                webViewPool.applySettingsAll(cfg, _tabs.value, _activeTabId.value)
                 pruneExpiredTabs(cfg.tabAutoDeleteId)
             }
         }
-    }
-
-    private fun resolveWebAccentHex(cfg: BrowserSettings): String {
-        val hexLong = if (cfg.customAccentHex != 0L) {
-            cfg.customAccentHex
-        } else {
-            val palette = ThemePalette.entries.firstOrNull { it.id == cfg.themePalette } ?: ThemePalette.ALPINE
-            if (palette == ThemePalette.OBSIDIAN) palette.accentHex else palette.previewHex
-        }
-        return String.format(java.util.Locale.US, "#%06X", (hexLong and 0xFFFFFFL))
     }
 
     fun confirmJsDialog(promptValue: String?) {
@@ -642,65 +639,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         if (stdRes != null) runCatching { stdRes.cancel() }
     }
 
-    fun selectWebOption(index: Int) {
-        val picker = _selectPicker.value ?: return
-        _selectPicker.value = null
-        webViewPool.selectOption(picker.tabId, picker.token, index)
-    }
-
-    fun dismissSelectPicker() {
-        val picker = _selectPicker.value ?: return
-        _selectPicker.value = null
-        webViewPool.clearSelectToken(picker.tabId, picker.token)
-    }
-
-    fun performWebInputAction(action: String, text: String = "") {
-        val tabId = _inputFocus.value.tabId.ifBlank { _activeTabId.value }
-        webViewPool.performInputAction(tabId, action, text)
-        if (action == "done") {
-            _inputFocus.value = WebInputFocusState()
-        }
-    }
-
     private fun clearTransientWebUi(tabId: String? = null) {
         if (tabId == null || _jsDialog.value?.tabId == tabId) {
             cancelPendingJsDialog()
         }
-        if (tabId == null || _selectPicker.value?.tabId == tabId) {
-            dismissSelectPicker()
-        }
-        if (tabId == null || _inputFocus.value.tabId == tabId) {
-            _inputFocus.value = WebInputFocusState()
-        }
     }
-
-    private fun parseSelectPickerJson(tabId: String, json: String): WebSelectPickerState? = runCatching {
-        val obj = org.json.JSONObject(json)
-        val token = obj.optString("token")
-        val arr = obj.optJSONArray("options") ?: return@runCatching null
-        if (token.isBlank() || arr.length() == 0) return@runCatching null
-        val options = buildList {
-            for (i in 0 until arr.length()) {
-                val o = arr.getJSONObject(i)
-                add(
-                    WebSelectOption(
-                        index = o.optInt("index", i),
-                        label = o.optString("label"),
-                        group = o.optString("group"),
-                        selected = o.optBoolean("selected", false),
-                        disabled = o.optBoolean("disabled", false)
-                    )
-                )
-            }
-        }
-        WebSelectPickerState(
-            token = token,
-            tabId = tabId,
-            title = obj.optString("title", "Choose option"),
-            host = obj.optString("host", ""),
-            options = options
-        )
-    }.getOrNull()
 
     fun refreshNetworkStatus() {
         _isOnline.value = MobcobWebViewFactory.isNetworkOnline(getApplication())
@@ -729,37 +672,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _contextTarget.value = null
     }
 
-    fun toggleLinkClickPanel() {
-        val next = !settings.value.linkClickPanelEnabled
-        updateSettings { it.copy(linkClickPanelEnabled = next) }
-        emitSnackbar(
-            if (next) "Link & button panel ON"
-            else "Direct tap mode ON (long-press for panel)"
-        )
-    }
-
-    fun openUrlBypassingPanel(url: String) {
-        val now = System.currentTimeMillis()
-        bypassedLinkUrls[url] = now
-        bypassedLinkUrls[url.trim().trimEnd('/')] = now
-        navigateToUrl(url)
-    }
-
-    fun activateButtonTarget(target: com.example.data.ContextPanelTarget) {
-        val tab = activeTab()
-        if (target.cssSelector.isNotBlank()) {
-            webViewPool.clickElementBySelector(tab.id, target.cssSelector) { ok ->
-                if (!ok && target.url.isNotBlank() && target.url != tab.url) {
-                    openUrlBypassingPanel(target.url)
-                }
-            }
-        } else if (target.url.isNotBlank() && target.url != tab.url) {
-            openUrlBypassingPanel(target.url)
-        } else {
-            emitSnackbar("Could not trigger button — try turning off Ask on tap")
-        }
-    }
-
     fun openInBackgroundTab(url: String, isPrivate: Boolean = false) {
         createNewTab(url = url, isPrivate = isPrivate, switchTo = false)
         emitSnackbar("Opened in background tab")
@@ -783,7 +695,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val cfg = settings.value
         val target = UrlHelper.buildSearchUrl(cleaned, cfg.searchEngine, cfg.customSearchTemplate)
         if (inNewTab) createNewTab(url = target, isPrivate = activeTab().isPrivate, switchTo = true)
-        else openUrlBypassingPanel(target)
+        else navigateToUrl(target)
     }
 
     fun reverseImageSearch(imageUrl: String) {
@@ -1332,11 +1244,34 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun reloadOrStop() {
         val tab = activeTab()
-        if (tab.url == MOBCOB_HOME_URL) return
+        if (tab.url == MOBCOB_HOME_URL || tab.url == MOBCOB_PYTHON_URL) return
         val view = webViewPool.get(tab.id)
         if (view == null) {
-            // Recreate after renderer crash recovery
             updateTab(tab.id) { it.copy(errorState = PageErrorState(), isLoading = true) }
+            return
+        }
+        if (tab.errorState.kind != PageErrorKind.NONE) {
+            refreshNetworkStatus()
+            val targetUrl = tab.errorState.failedUrl.ifBlank { tab.url }
+            if (targetUrl.isBlank() || targetUrl.startsWith("chrome-error://", ignoreCase = true)) {
+                navigateToUrl(MOBCOB_HOME_URL, tab.id)
+                return
+            }
+            val cfg = settings.value
+            if (cfg.httpsOnlyMode && UrlHelper.isInsecureHttp(targetUrl) && targetUrl !in httpOnceAllowlist) {
+                navigateToUrl(targetUrl, tab.id)
+                return
+            }
+            loadHadErrorTabs[tab.id] = false
+            updateTab(tab.id) {
+                it.copy(
+                    url = targetUrl,
+                    isLoading = true,
+                    progress = 12,
+                    errorState = it.errorState.copy(isRetrying = true)
+                )
+            }
+            view.loadUrl(targetUrl)
             return
         }
         if (tab.isLoading) {
@@ -1344,8 +1279,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             updateTab(tab.id) { it.copy(isLoading = false) }
         } else {
             refreshNetworkStatus()
+            loadHadErrorTabs[tab.id] = false
             updateTab(tab.id) { it.copy(errorState = PageErrorState()) }
-            view.reload()
+            val cur = view.url.orEmpty()
+            if (cur.startsWith("chrome-error://", ignoreCase = true)) {
+                view.loadUrl(tab.url)
+            } else {
+                view.reload()
+            }
         }
     }
 
@@ -1409,11 +1350,34 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val next = !tab.isDesktopMode
         updateTab(tab.id) { it.copy(isDesktopMode = next) }
         webViewPool.get(tab.id)?.let { view ->
+            cacheBypassReloadTabs.add(tab.id)
             MobcobWebViewFactory.applySettings(
                 view, settings.value, tab.isPrivate, next,
                 siteJsAllowed = tab.siteJsAllowed, siteCookiesAllowed = tab.siteCookiesAllowed
             )
-            view.reload()
+            view.settings.cacheMode = android.webkit.WebSettings.LOAD_NO_CACHE
+            view.clearCache(false)
+            view.setInitialScale(0)
+            val curUrl = view.url.orEmpty()
+            if (!next && curUrl.contains("app=desktop", ignoreCase = true)) {
+                val cleaned = runCatching {
+                    val uri = Uri.parse(curUrl)
+                    val builder = uri.buildUpon().clearQuery()
+                    uri.queryParameterNames.forEach { key ->
+                        if (!key.equals("app", ignoreCase = true) &&
+                            !key.equals("persist_app", ignoreCase = true)
+                        ) {
+                            uri.getQueryParameters(key).forEach { value ->
+                                builder.appendQueryParameter(key, value)
+                            }
+                        }
+                    }
+                    builder.build().toString()
+                }.getOrDefault(curUrl)
+                view.loadUrl(cleaned)
+            } else {
+                view.reload()
+            }
         }
         emitSnackbar(if (next) "Desktop site enabled" else "Mobile site enabled")
     }
@@ -1504,10 +1468,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun removeShortcutWithUndo(bookmark: BookmarkEntity) {
-        if (bookmark.isLocked) {
-            emitSnackbar("Unlock \"${bookmark.title}\" first to delete")
-            return
-        }
         viewModelScope.launch {
             repository.deleteBookmarkById(bookmark.id)
             emitSnackbar(
@@ -1674,7 +1634,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun dismissSecurityBannerFor(url: String) {
-        _dismissedRiskUrl.value = url
+        val host = UrlHelper.displayHost(url)
+        _dismissedRiskKeys.update { keys ->
+            buildSet {
+                addAll(keys)
+                if (url.isNotBlank()) add(url)
+                if (host.isNotBlank()) add(host)
+            }
+        }
     }
 
     fun requestDownload(
@@ -1716,14 +1683,102 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         mimeType: String,
         contentLength: Long
     ) {
+        val fileName = URLUtil.guessFileName(url, contentDisposition, mimeType)
+        if (url.startsWith("blob:", ignoreCase = true)) {
+            val started = webViewPool.fetchBlobForDownload(activeTab().id, url, fileName, mimeType)
+            if (!started) emitSnackbar("Unable to download blob from inactive page")
+            else emitSnackbar("Saving $fileName…")
+            return
+        }
+        if (url.startsWith("data:", ignoreCase = true)) {
+            handleBlobDownloadData(url, fileName, mimeType)
+            return
+        }
         if (settings.value.downloadNotifications && Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-            _runtimePermissionRequest.value = RuntimePermissionsRequest(
+            requestRuntimePermissionsIfNeeded(
                 arrayOf(android.Manifest.permission.POST_NOTIFICATIONS)
             ) {
                 executeDownload(url, contentDisposition, mimeType, contentLength)
             }
         } else {
             executeDownload(url, contentDisposition, mimeType, contentLength)
+        }
+    }
+
+    private fun handleBlobDownloadData(dataUrl: String, fileName: String, mimeType: String) {
+        if (dataUrl.isBlank() || !dataUrl.startsWith("data:", ignoreCase = true)) {
+            emitSnackbar("Could not read generated download data")
+            return
+        }
+        viewModelScope.launch(kotlinx.coroutines.Dispatchers.IO) {
+            val savedResult = runCatching {
+                val commaIdx = dataUrl.indexOf(',')
+                require(commaIdx > 0)
+                val header = dataUrl.substring(5, commaIdx)
+                val payload = dataUrl.substring(commaIdx + 1)
+                val resolvedMime = mimeType.ifBlank {
+                    header.substringBefore(';').ifBlank { "application/octet-stream" }
+                }
+                val bytes = if (header.contains(";base64", ignoreCase = true)) {
+                    Base64.decode(payload, Base64.DEFAULT)
+                } else {
+                    Uri.decode(payload).toByteArray(Charsets.UTF_8)
+                }
+                val safeFile = UrlHelper.sanitizeFileName(fileName.ifBlank { "download_${System.currentTimeMillis()}" })
+                val app = getApplication<Application>()
+                val uriStr: String
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, safeFile)
+                        put(MediaStore.Downloads.MIME_TYPE, resolvedMime)
+                        put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val resolver = app.contentResolver
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                        ?: error("MediaStore insert failed")
+                    resolver.openOutputStream(uri)?.use { it.write(bytes) }
+                    values.clear()
+                    values.put(MediaStore.Downloads.IS_PENDING, 0)
+                    resolver.update(uri, values, null, null)
+                    uriStr = uri.toString()
+                } else {
+                    @Suppress("DEPRECATION")
+                    val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }
+                    val outFile = File(dir, safeFile)
+                    outFile.writeBytes(bytes)
+                    uriStr = Uri.fromFile(outFile).toString()
+                }
+                Triple(safeFile, resolvedMime, Pair(uriStr, bytes.size.toLong()))
+            }.getOrNull()
+
+            mainHandler.post {
+                if (savedResult != null) {
+                    val (safeFile, resolvedMime, pair) = savedResult
+                    val (uriStr, byteCount) = pair
+                    viewModelScope.launch {
+                        repository.addDownload(
+                            DownloadEntity(
+                                fileName = safeFile,
+                                url = uriStr,
+                                mimeType = resolvedMime,
+                                sizeBytes = byteCount,
+                                status = "Complete"
+                            )
+                        )
+                    }
+                    if (settings.value.downloadNotifications) {
+                        BrowserWorkerPool.postDownloadNotification(
+                            getApplication(),
+                            "Downloaded $safeFile",
+                            UrlHelper.formatBytes(byteCount)
+                        )
+                    }
+                    emitSnackbar("Downloaded: $safeFile")
+                } else {
+                    emitSnackbar("Failed to save generated file")
+                }
+            }
         }
     }
 
@@ -1914,42 +1969,60 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // --- Permissions ---
     private fun handleGeolocationRequest(origin: String, callback: GeolocationPermissions.Callback) {
         val host = UrlHelper.extractHost(origin).ifBlank { origin }
+        val locPerms = arrayOf(
+            android.Manifest.permission.ACCESS_FINE_LOCATION,
+            android.Manifest.permission.ACCESS_COARSE_LOCATION
+        )
+        activeGeolocationOrigin = origin
         viewModelScope.launch {
             val saved = repository.getSitePermission(host, "LOCATION")
             if (saved != null) {
                 if (saved.granted) {
-                    _runtimePermissionRequest.value = RuntimePermissionsRequest(
-                        arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION)
-                    ) { osGranted -> callback.invoke(origin, osGranted, false) }
-                } else callback.invoke(origin, false, false)
+                    requestRuntimePermissionsIfNeeded(locPerms) { resMap ->
+                        val ok = resMap.values.any { it }
+                        callback.invoke(origin, ok, false)
+                    }
+                } else {
+                    callback.invoke(origin, false, false)
+                }
                 return@launch
             }
             _pendingPermissionPrompt.value = PendingPermissionPrompt(host, "LOCATION", "access your approximate location") { allow, remember ->
                 _pendingPermissionPrompt.value = null
+                activeGeolocationOrigin = null
                 if (remember) viewModelScope.launch { repository.setSitePermission(host, "LOCATION", allow) }
                 if (allow) {
-                    _runtimePermissionRequest.value = RuntimePermissionsRequest(
-                        arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION, android.Manifest.permission.ACCESS_FINE_LOCATION)
-                    ) { osGranted -> callback.invoke(origin, osGranted, remember && osGranted) }
-                } else callback.invoke(origin, false, false)
+                    requestRuntimePermissionsIfNeeded(locPerms) { resMap ->
+                        val ok = resMap.values.any { it }
+                        callback.invoke(origin, ok, remember && ok)
+                    }
+                } else {
+                    callback.invoke(origin, false, false)
+                }
             }
         }
     }
 
     private fun handleMediaPermissionRequest(request: PermissionRequest) {
         val host = request.origin?.host?.lowercase() ?: "this site"
-        val wantsVideo = request.resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
-        val wantsAudio = request.resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+        val resources = request.resources ?: emptyArray()
+        val wantsVideo = resources.contains(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+        val wantsAudio = resources.contains(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
         val osPerms = buildList {
             if (wantsVideo) add(android.Manifest.permission.CAMERA)
             if (wantsAudio) add(android.Manifest.permission.RECORD_AUDIO)
         }.toTypedArray()
 
+        if (osPerms.isEmpty()) {
+            // Widevine DRM / WebMIDI requests don't require CAMERA/MIC OS dangerous permissions
+            runCatching { request.grant(resources) }
+            return
+        }
+
         val label = when {
             wantsVideo && wantsAudio -> "use your camera and microphone"
             wantsVideo -> "use your camera"
-            wantsAudio -> "use your microphone"
-            else -> "access protected media resources"
+            else -> "use your microphone"
         }
         val typeKey = when {
             wantsVideo && wantsAudio -> "CAMERA_MIC"
@@ -1957,36 +2030,77 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             else -> "MICROPHONE"
         }
 
-        viewModelScope.launch {
-            if (osPerms.isEmpty()) {
-                request.grant(request.resources)
-                return@launch
+        activeMediaPermissionRequest = request
+
+        fun applyPartialGrant(resMap: Map<String, Boolean>) {
+            activeMediaPermissionRequest = null
+            val grantedResources = buildList {
+                resources.forEach { res ->
+                    when (res) {
+                        PermissionRequest.RESOURCE_VIDEO_CAPTURE -> {
+                            if (resMap[android.Manifest.permission.CAMERA] == true) add(res)
+                        }
+                        PermissionRequest.RESOURCE_AUDIO_CAPTURE -> {
+                            if (resMap[android.Manifest.permission.RECORD_AUDIO] == true) add(res)
+                        }
+                        else -> add(res)
+                    }
+                }
             }
+            if (grantedResources.isNotEmpty()) {
+                runCatching { request.grant(grantedResources.toTypedArray()) }
+            } else {
+                runCatching { request.deny() }
+            }
+        }
+
+        viewModelScope.launch {
             val saved = repository.getSitePermission(host, typeKey)
             if (saved != null) {
                 if (saved.granted) {
-                    _runtimePermissionRequest.value = RuntimePermissionsRequest(osPerms) { osGranted ->
-                        if (osGranted) request.grant(request.resources) else request.deny()
+                    requestRuntimePermissionsIfNeeded(osPerms) { resMap ->
+                        applyPartialGrant(resMap)
                     }
-                } else request.deny()
+                } else {
+                    activeMediaPermissionRequest = null
+                    runCatching { request.deny() }
+                }
                 return@launch
             }
             _pendingPermissionPrompt.value = PendingPermissionPrompt(host, typeKey, label) { allow, remember ->
                 _pendingPermissionPrompt.value = null
                 if (remember) viewModelScope.launch { repository.setSitePermission(host, typeKey, allow) }
                 if (allow) {
-                    _runtimePermissionRequest.value = RuntimePermissionsRequest(osPerms) { osGranted ->
-                        if (osGranted) request.grant(request.resources) else request.deny()
+                    requestRuntimePermissionsIfNeeded(osPerms) { resMap ->
+                        applyPartialGrant(resMap)
                     }
-                } else request.deny()
+                } else {
+                    activeMediaPermissionRequest = null
+                    runCatching { request.deny() }
+                }
             }
         }
     }
 
-    fun consumeRuntimePermissionResult(granted: Boolean) {
+    fun requestRuntimePermissionsIfNeeded(
+        permissions: Array<String>,
+        onResult: (Map<String, Boolean>) -> Unit
+    ) {
+        val app = getApplication<Application>()
+        val currentStatus = permissions.associateWith { perm ->
+            ContextCompat.checkSelfPermission(app, perm) == PackageManager.PERMISSION_GRANTED
+        }
+        if (currentStatus.values.all { it }) {
+            onResult(currentStatus)
+        } else {
+            _runtimePermissionRequest.value = RuntimePermissionsRequest(permissions, onResult)
+        }
+    }
+
+    fun consumeRuntimePermissionResult(results: Map<String, Boolean>) {
         val pending = _runtimePermissionRequest.value
         _runtimePermissionRequest.value = null
-        pending?.onResult(granted)
+        pending?.onResult(results)
     }
 
     fun deleteSitePermission(key: String) {
@@ -2315,68 +2429,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         webViewPool.controlVideo(tab.id, action, value, onResult)
     }
 
-    // --- Chrome Live Web Music / Media Mini-Player (Active Tab Only) ---
-    fun refreshWebMedia() {
-        val tab = activeTab()
-        if (UrlHelper.isInternalUrl(tab.url)) {
-            if (_webMedia.value.hasMedia) _webMedia.value = WebMediaState()
-            return
-        }
-        webViewPool.detectActiveMedia(tab.id) { raw ->
-            val obj = runCatching { org.json.JSONObject(unwrapJsonString(raw)) }.getOrNull()
-            val hasMedia = obj?.optBoolean("hasMedia", false) == true
-            if (!hasMedia) {
-                if (_webMedia.value.hasMedia) _webMedia.value = WebMediaState()
-            } else {
-                val prev = _webMedia.value
-                val playing = obj.optBoolean("isPlaying", false)
-                _webMedia.value = WebMediaState(
-                    hasMedia = true,
-                    // Auto-reveal if user starts playing media after dismissing
-                    isDismissed = if (playing && !prev.isPlaying) false else prev.isDismissed,
-                    isPlaying = playing,
-                    isMuted = obj.optBoolean("isMuted", tab.isMuted),
-                    isVideo = obj.optBoolean("isVideo", false),
-                    title = obj.optString("title").ifBlank { tab.title },
-                    artist = obj.optString("artist"),
-                    currentTimeSec = obj.optDouble("currentTimeSec", 0.0).toFloat(),
-                    durationSec = obj.optDouble("durationSec", 0.0).toFloat(),
-                    playbackRate = obj.optDouble("playbackRate", 1.0).toFloat().coerceIn(0.5f, 2.5f)
-                )
-            }
-        }
-    }
-
-    fun toggleWebMediaPlay() {
-        val tab = activeTab()
-        webViewPool.controlMedia(tab.id, "togglePlay") { refreshWebMedia() }
-    }
-
-    fun seekWebMediaBy(deltaSec: Float) {
-        val tab = activeTab()
-        webViewPool.controlMedia(tab.id, "seekBy", deltaSec) { refreshWebMedia() }
-    }
-
-    fun toggleWebMediaMute() {
-        toggleActivePageMute()
-    }
-
-    fun cycleWebMediaSpeed() {
-        val tab = activeTab()
-        val cur = _webMedia.value.playbackRate
-        val next = when {
-            cur < 1.15f -> 1.25f
-            cur < 1.40f -> 1.5f
-            cur < 1.85f -> 2.0f
-            else -> 1.0f
-        }
-        webViewPool.controlMedia(tab.id, "setRate", next) { refreshWebMedia() }
-    }
-
-    fun dismissWebMedia() {
-        _webMedia.update { it.copy(isDismissed = true) }
-    }
-
     // --- Chrome Quick Page Controls: Zoom, Mute Tab, Smooth Scroll ---
     fun adjustPageZoom(deltaPercent: Int) {
         val next = (settings.value.textZoomPercent + deltaPercent).coerceIn(75, 160)
@@ -2394,7 +2446,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val nextMuted = !tab.isMuted
         updateTab(tab.id) { it.copy(isMuted = nextMuted) }
         webViewPool.setPageMuted(tab.id, nextMuted) {
-            _webMedia.update { it.copy(isMuted = nextMuted) }
             emitSnackbar(if (nextMuted) "Page audio muted" else "Page audio unmuted")
         }
     }

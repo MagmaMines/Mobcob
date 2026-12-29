@@ -98,7 +98,6 @@ fun DevToolsSheet(
     storageItems: List<StorageItem>,
     perfSnapshot: PagePerfSnapshot,
     isLoading: Boolean,
-    thirdPartyScriptsBlocked: Boolean,
     onRefresh: () -> Unit,
     onRunJs: (String) -> Unit,
     onClearConsole: () -> Unit,
@@ -566,8 +565,7 @@ fun DevToolsSheet(
                                         }
                                         DevInfoRow("DOM Elements", perfSnapshot.domNodes.toString())
                                         DevInfoRow("Scripts / Images / CSS", "${perfSnapshot.scriptsCount} / ${perfSnapshot.imagesCount} / ${perfSnapshot.stylesheetsCount}")
-                                        DevInfoRow("Ads & Scripts Blocked", tab.blockedCount.toString())
-                                        DevInfoRow("3rd-Party JS Block", if (thirdPartyScriptsBlocked) "Active" else "Off")
+                                        DevInfoRow("Ads & Trackers Blocked", tab.blockedCount.toString())
                                         DevInfoRow("Parallel V8 Pool", "${BrowserWorkerPool.computeParallelism} compute · ${BrowserWorkerPool.ioParallelism} I/O (${BrowserWorkerPool.cpuCores}c)")
                                     }
                                 }

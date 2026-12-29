@@ -39,7 +39,6 @@ import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DataSaverOn
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.DesktopWindows
-import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.FilterBAndW
 import androidx.compose.material.icons.outlined.Gavel
 import androidx.compose.material.icons.outlined.History
@@ -52,6 +51,7 @@ import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.MenuBook
 import androidx.compose.material.icons.outlined.NotificationsActive
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.Public
@@ -61,7 +61,6 @@ import androidx.compose.material.icons.outlined.Shield
 import androidx.compose.material.icons.outlined.Speed
 import androidx.compose.material.icons.outlined.Tab
 import androidx.compose.material.icons.outlined.TextFields
-import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.VideoLibrary
 import androidx.compose.material.icons.outlined.ViewCompact
 import androidx.compose.material.icons.outlined.VisibilityOff
@@ -158,8 +157,8 @@ fun SettingsSheet(
             "Wallpaper" to "wallpaper video photo crop background autoplay theme",
             "Search" to "search engine duckduckgo google bing brave custom suggestions",
             "Appearance" to "color palette theme dark light toolbar url bar density font zoom accent",
-            "Privacy" to "privacy security cookie https ad blocker tracker lock pin vault wipe history",
-            "Speed" to "speed worker pool dns lite data saver offline desktop notification link panel button popup",
+            "Privacy" to "privacy security cookie https ad blocker tracker lock pin vault wipe history suspicious safety alert banner",
+            "Speed" to "speed worker pool lite data saver offline desktop notification open links in apps",
             "DevTools" to "dev tools console dom storage oled black white grayscale monochrome",
             "About" to "about docs python api license credits fons publicus"
         )
@@ -199,7 +198,7 @@ fun SettingsSheet(
                         selectedCategory = "All"
                     }
                 },
-                placeholder = "Find any setting (dark, cookie, link panel…)",
+                placeholder = "Find any setting (dark, cookie, ad block…)",
                 modifier = Modifier
                     .widthIn(max = 680.dp)
                     .padding(horizontal = Space.md)
@@ -620,9 +619,6 @@ fun SettingsSheet(
                                     SettingsSwitchRow(Icons.Outlined.Block, Color(0xFFDC2626), "Ad & Tracker Blocker", "Faster, cleaner pages", settings.adBlockerEnabled) { v ->
                                         onUpdateSettings { it.copy(adBlockerEnabled = v, trackerShield = v) }
                                     }
-                                    SettingsSwitchRow(Icons.Outlined.Code, Color(0xFFB45309), "Block 3rd-party scripts", "Stop external trackers", settings.blockThirdPartyScripts) { v ->
-                                        onUpdateSettings { it.copy(blockThirdPartyScripts = v) }
-                                    }
                                     SettingsSwitchRow(Icons.Outlined.Cookie, Color(0xFFB45309), "First-party cookies", "Needed for sign-ins", settings.acceptCookies) { v ->
                                         onUpdateSettings { it.copy(acceptCookies = v) }
                                     }
@@ -646,6 +642,9 @@ fun SettingsSheet(
                                     }
                                     SettingsSwitchRow(Icons.Outlined.LinkOff, Color(0xFF0284C7), "Clean tracking links", "Strip utm_, fbclid, gclid, si & igshid on copy/share", settings.stripTrackingOnCopy) { v ->
                                         onUpdateSettings { it.copy(stripTrackingOnCopy = v) }
+                                    }
+                                    SettingsSwitchRow(Icons.Outlined.Security, Color(0xFFD97706), "Link safety alert banner", "Show banner on http:// or unusual links (off by default)", settings.safetyAlertsEnabled) { v ->
+                                        onUpdateSettings { it.copy(safetyAlertsEnabled = v) }
                                     }
 
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -721,14 +720,8 @@ fun SettingsSheet(
                                     SettingsSwitchRow(Icons.Outlined.Speed, Color(0xFF0284C7), "Offscreen pre-rasterization", "Pre-draw upcoming areas for ultra-smooth scrolling", settings.offscreenPreRaster) { v ->
                                         onUpdateSettings { it.copy(offscreenPreRaster = v) }
                                     }
-                                    SettingsSwitchRow(Icons.Outlined.Dns, Color(0xFF0F766E), "DNS preconnect hints", "Resolve outgoing page domains ahead of taps", settings.dnsPreconnect) { v ->
-                                        onUpdateSettings { it.copy(dnsPreconnect = v) }
-                                    }
                                     SettingsSwitchRow(Icons.Outlined.DataSaverOn, Color(0xFF15803D), "Lite data saver mode", "Skip heavy network images for fastest loading", settings.liteDataSaver) { v ->
                                         onUpdateSettings { it.copy(liteDataSaver = v) }
-                                    }
-                                    SettingsSwitchRow(Icons.Outlined.Memory, Color(0xFF4338CA), "Chunked viewport loading", "Lazy-load offscreen images & iframes", settings.smartViewportLoading) { v ->
-                                        onUpdateSettings { it.copy(smartViewportLoading = v) }
                                     }
                                     SettingsSwitchRow(Icons.Outlined.Shield, Color(0xFF6D28D9), "Resource stability guard", "Suspend oldest background tabs to stop crashes", settings.resourceGuardEnabled) { v ->
                                         onUpdateSettings { it.copy(resourceGuardEnabled = v) }
@@ -742,8 +735,8 @@ fun SettingsSheet(
                                     SettingsSwitchRow(Icons.Outlined.DesktopWindows, Color(0xFF0369A1), "Desktop mode by default", "Open new tabs with desktop layout", settings.desktopModeDefault) { v ->
                                         onUpdateSettings { it.copy(desktopModeDefault = v) }
                                     }
-                                    SettingsSwitchRow(Icons.Outlined.TouchApp, Color(0xFF7C3AED), "Ask before opening links", "Off = normal taps redirect directly (long-press always opens actions)", settings.linkClickPanelEnabled) { v ->
-                                        onUpdateSettings { it.copy(linkClickPanelEnabled = v) }
+                                    SettingsSwitchRow(Icons.Outlined.OpenInNew, Color(0xFF059669), "Open links in installed apps", "Automatically hand off supported links and redirects to installed Android apps", settings.openLinksInApps) { v ->
+                                        onUpdateSettings { it.copy(openLinksInApps = v) }
                                     }
 
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -802,7 +795,7 @@ fun SettingsSheet(
                             StaggeredEntrance(6) {
                                 SettingsSectionCard(Icons.Outlined.Code, Color(0xFF0284C7), "Developer Tools & Display") {
                                     SettingsLinkRow(Icons.Outlined.Code, Color(0xFF0284C7), "Open DevTools (Console, DOM, Storage)", onOpenDevTools)
-                                    SettingsSwitchRow(Icons.Outlined.DarkMode, Color(0xFF334155), "True OLED black mode", "Force #000000 dark canvas across sites & menus", settings.oledDarkMode) { v ->
+                                    SettingsSwitchRow(Icons.Outlined.DarkMode, Color(0xFF334155), "True OLED black theme", "Pure #000000 dark canvas for browser menus", settings.oledDarkMode) { v ->
                                         onUpdateSettings { it.copy(oledDarkMode = v) }
                                     }
                                     SettingsSwitchRow(Icons.Outlined.FilterBAndW, Color(0xFF475569), "Black & White mode", "Display webpages in crisp monochrome grayscale", settings.grayscaleMode) { v ->

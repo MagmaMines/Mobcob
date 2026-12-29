@@ -1,16 +1,8 @@
 package com.example.ui.components
 
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.Spring
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
-import androidx.compose.animation.slideInVertically
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,7 +12,6 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -36,8 +27,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.outlined.Backspace
-import androidx.compose.material.icons.outlined.ContentPaste
 import androidx.compose.material.icons.outlined.EditNote
 import androidx.compose.material.icons.outlined.HelpOutline
 import androidx.compose.material.icons.outlined.Info
@@ -45,7 +34,6 @@ import androidx.compose.material.icons.outlined.Language
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Done
 import androidx.compose.material.icons.rounded.List
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
@@ -57,7 +45,6 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -70,7 +57,6 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
-import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -83,10 +69,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
-import com.example.data.WebInputFocusState
 import com.example.data.WebJsDialogKind
 import com.example.data.WebJsDialogState
-import com.example.data.WebSelectPickerState
 import com.example.ui.theme.Space
 import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.contrastOn
@@ -282,371 +266,6 @@ fun AppleJsDialogSheet(
 }
 
 private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
-
-/**
- * Apple-style frosted bottom sheet replacing clunky grey native WebView <select> dropdowns.
- * Supports instant search (when > 7 options), optgroup headers, disabled items, and animated checkmarks.
- */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun AppleSelectPickerSheet(
-    state: WebSelectPickerState,
-    onSelect: (index: Int) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
-    val haptic = LocalHapticFeedback.current
-    var query by remember(state.token) { mutableStateOf("") }
-    val showSearch = state.options.size > 7
-    val filteredOptions = remember(state.options, query) {
-        val q = query.trim().lowercase()
-        if (q.isEmpty()) state.options
-        else state.options.filter {
-            it.label.lowercase().contains(q) || it.group.lowercase().contains(q)
-        }
-    }
-
-    ModalBottomSheet(
-        onDismissRequest = onDismiss,
-        sheetState = sheetState,
-        dragHandle = null,
-        containerColor = Color.Transparent,
-        tonalElevation = 0.dp
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .imePadding()
-                .padding(horizontal = 12.dp, vertical = 12.dp),
-            contentAlignment = Alignment.BottomCenter
-        ) {
-            Surface(
-                shape = RoundedCornerShape(30.dp),
-                color = MaterialTheme.colorScheme.surface,
-                shadowElevation = 22.dp,
-                tonalElevation = 2.dp,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 520.dp)
-                    .heightIn(max = 500.dp)
-                    .border(
-                        width = 0.8.dp,
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                        shape = RoundedCornerShape(30.dp)
-                    )
-                    .testTag("apple_select_picker")
-            ) {
-                Column(modifier = Modifier.fillMaxWidth()) {
-                    // Drag pill + Header
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterHorizontally)
-                            .padding(top = 12.dp, bottom = 6.dp)
-                            .width(38.dp)
-                            .height(4.dp)
-                            .clip(RoundedCornerShape(99.dp))
-                            .background(MaterialTheme.colorScheme.outlineVariant)
-                    )
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(start = 18.dp, end = 8.dp, top = 2.dp, bottom = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp)
-                    ) {
-                        IconBadge(
-                            icon = Icons.Rounded.List,
-                            tint = MaterialTheme.colorScheme.primary,
-                            badgeSize = 38.dp,
-                            iconSize = 20.dp
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = state.title.ifBlank { "Choose option" },
-                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "${state.options.size} options · ${state.host.ifBlank { "webpage" }}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1
-                            )
-                        }
-                        IconButton(onClick = onDismiss) {
-                            Icon(
-                                imageVector = Icons.Rounded.Close,
-                                contentDescription = "Close picker",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    }
-
-                    if (showSearch) {
-                        GlassSearchPill(
-                            value = query,
-                            onValueChange = { query = it },
-                            placeholder = "Filter options…",
-                            modifier = Modifier
-                                .padding(horizontal = 14.dp, vertical = 4.dp)
-                                .testTag("apple_select_search")
-                        )
-                    }
-
-                    HorizontalDivider(
-                        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
-                        modifier = Modifier.padding(top = 6.dp)
-                    )
-
-                    if (filteredOptions.isEmpty()) {
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 36.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            Text(
-                                text = "No matching options",
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
-                        }
-                    } else {
-                        val groupedOptions = remember(filteredOptions) {
-                            var prevGroup = ""
-                            filteredOptions.map { opt ->
-                                val showHeader = opt.group.isNotBlank() && opt.group != prevGroup
-                                if (opt.group.isNotBlank()) prevGroup = opt.group
-                                opt to showHeader
-                            }
-                        }
-                        LazyColumn(
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                            verticalArrangement = Arrangement.spacedBy(2.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .weight(1f, fill = false)
-                        ) {
-                            items(groupedOptions, key = { it.first.index }) { (option, showGroupHeader) ->
-                                Column {
-                                    if (showGroupHeader) {
-                                        Text(
-                                            text = option.group.uppercase(),
-                                            style = MaterialTheme.typography.labelSmall.copy(
-                                                fontWeight = FontWeight.Bold,
-                                                letterSpacing = 0.6.sp
-                                            ),
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            modifier = Modifier.padding(start = 14.dp, top = 10.dp, bottom = 4.dp)
-                                        )
-                                    }
-
-                                    val rowBg by animateColorAsState(
-                                        targetValue = if (option.selected) {
-                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.72f)
-                                        } else {
-                                            Color.Transparent
-                                        },
-                                        animationSpec = spring(stiffness = Spring.StiffnessMediumLow),
-                                        label = "opt_bg_${option.index}"
-                                    )
-                                    Surface(
-                                        shape = RoundedCornerShape(16.dp),
-                                        color = rowBg,
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clip(RoundedCornerShape(16.dp))
-                                            .clickable(enabled = !option.disabled) {
-                                                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                onSelect(option.index)
-                                            }
-                                    ) {
-                                        Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .padding(horizontal = 14.dp, vertical = 13.dp),
-                                            verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
-                                        ) {
-                                            Text(
-                                                text = option.label.ifBlank { "Option ${option.index + 1}" },
-                                                style = MaterialTheme.typography.bodyLarge.copy(
-                                                    fontWeight = if (option.selected) FontWeight.SemiBold else FontWeight.Normal
-                                                ),
-                                                color = when {
-                                                    option.disabled -> MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.45f)
-                                                    option.selected -> MaterialTheme.colorScheme.onPrimaryContainer
-                                                    else -> MaterialTheme.colorScheme.onSurface
-                                                },
-                                                maxLines = 2,
-                                                overflow = TextOverflow.Ellipsis,
-                                                modifier = Modifier.weight(1f)
-                                            )
-                                            if (option.selected) {
-                                                Box(
-                                                    modifier = Modifier
-                                                        .size(24.dp)
-                                                        .clip(CircleShape)
-                                                        .background(MaterialTheme.colorScheme.primary),
-                                                    contentAlignment = Alignment.Center
-                                                ) {
-                                                    Icon(
-                                                        imageVector = Icons.Rounded.Check,
-                                                        contentDescription = "Selected",
-                                                        tint = contrastOn(MaterialTheme.colorScheme.primary),
-                                                        modifier = Modifier.size(15.dp)
-                                                    )
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-/**
- * Clean floating keyboard bar shown only when a multi-line webpage text field area
- * (<textarea> or rich editor) is focused — never intruding on normal form inputs.
- */
-@Composable
-fun WebInputAccessoryBar(
-    state: WebInputFocusState,
-    onPrev: () -> Unit = {},
-    onNext: () -> Unit = {},
-    onPaste: () -> Unit,
-    onClear: () -> Unit,
-    onDone: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    Surface(
-        shape = RoundedCornerShape(99.dp),
-        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.96f),
-        shadowElevation = 10.dp,
-        tonalElevation = 3.dp,
-        modifier = modifier
-            .fillMaxWidth()
-            .widthIn(max = 520.dp)
-            .padding(horizontal = 12.dp, vertical = 6.dp)
-            .border(
-                width = 0.85.dp,
-                brush = Brush.horizontalGradient(
-                    listOf(
-                        MaterialTheme.colorScheme.primary.copy(alpha = 0.28f),
-                        MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f),
-                        MaterialTheme.colorScheme.secondary.copy(alpha = 0.28f)
-                    )
-                ),
-                shape = RoundedCornerShape(99.dp)
-            )
-            .testTag("web_input_accessory_bar")
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 14.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            Icon(
-                imageVector = Icons.Outlined.EditNote,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp)
-            )
-
-            Text(
-                text = state.fieldLabel.ifBlank { "Text area" },
-                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Medium),
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                modifier = Modifier
-                    .weight(1f)
-                    .padding(horizontal = 8.dp)
-            )
-
-            AccessoryIconButton(
-                icon = Icons.Outlined.ContentPaste,
-                contentDescription = "Paste",
-                enabled = true,
-                onClick = onPaste
-            )
-            AccessoryIconButton(
-                icon = Icons.Outlined.Backspace,
-                contentDescription = "Clear text area",
-                enabled = true,
-                onClick = onClear
-            )
-
-            Spacer(Modifier.width(2.dp))
-
-            val doneBg = MaterialTheme.colorScheme.primary
-            Surface(
-                shape = RoundedCornerShape(99.dp),
-                color = doneBg,
-                modifier = Modifier
-                    .minimumInteractiveComponentSize()
-                    .height(34.dp)
-                    .clip(RoundedCornerShape(99.dp))
-                    .bouncePress(pressedScale = 0.92f, enableHaptic = true, onClick = onDone)
-                    .testTag("web_input_done")
-            ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
-                    Icon(
-                        imageVector = Icons.Rounded.Done,
-                        contentDescription = "Done typing",
-                        tint = contrastOn(doneBg),
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Text(
-                        text = "Done",
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
-                        color = contrastOn(doneBg)
-                    )
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun AccessoryIconButton(
-    icon: ImageVector,
-    contentDescription: String,
-    enabled: Boolean,
-    onClick: () -> Unit
-) {
-    val alpha by animateFloatAsState(
-        targetValue = if (enabled) 1f else 0.34f,
-        label = "acc_alpha"
-    )
-    SpringIconButton(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.size(48.dp)
-    ) {
-        Icon(
-            imageVector = icon,
-            contentDescription = contentDescription,
-            tint = MaterialTheme.colorScheme.onSurface.copy(alpha = alpha),
-            modifier = Modifier.size(20.dp)
-        )
-    }
-}
 
 /**
  * Unified Apple-style frosted dialog used for browser security & permission prompts

@@ -25,7 +25,7 @@ object SecurityScanner {
     private val ARCHIVE_EXTENSIONS = setOf("zip", "rar", "7z", "tar", "gz", "tgz")
     private val RISKY_TLDS = setOf(
         ".zip", ".mov", ".tk", ".ml", ".ga", ".cf", ".gq",
-        ".top", ".click", ".work", ".loan", ".rest", ".cfd", ".buzz", ".xyz"
+        ".top", ".click", ".work", ".loan", ".rest", ".cfd", ".buzz"
     )
     private val PHISHING_KEYWORDS = listOf(
         "login", "signin", "verify", "secure-account", "update-account",
@@ -143,12 +143,8 @@ object SecurityScanner {
             if (score == 0) score += 1
         }
 
-        // 9. Active tracking scripts blocked on this page
-        if (blockedTrackerCount >= 5) {
-            score += 2
-            tags.add("$blockedTrackerCount scripts blocked")
-            reasons.add("Blocked $blockedTrackerCount ad/data-collection requests on this page.")
-        } else if (blockedTrackerCount in 1..4) {
+        // 9. Blocked ads/trackers (informational badge only — never treat ad-blocked sites like YouTube as suspicious)
+        if (blockedTrackerCount > 0) {
             tags.add("$blockedTrackerCount blocked")
         }
 

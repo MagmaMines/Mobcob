@@ -38,7 +38,6 @@ import androidx.compose.material.icons.outlined.Restore
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.Share
-import androidx.compose.material.icons.outlined.TouchApp
 import androidx.compose.material.icons.outlined.Translate
 import androidx.compose.material.icons.outlined.VerticalAlignBottom
 import androidx.compose.material.icons.outlined.VerticalAlignTop
@@ -103,11 +102,9 @@ fun BrowserMenuSheet(
     onOpenAbout: () -> Unit,
     oledDarkMode: Boolean = false,
     grayscaleMode: Boolean = false,
-    linkClickPanelEnabled: Boolean = false,
     canReopenClosed: Boolean = false,
     onToggleOledDark: () -> Unit = {},
     onToggleGrayscale: () -> Unit = {},
-    onToggleLinkClickPanel: () -> Unit = {},
     onTranslatePage: () -> Unit = {},
     onPrintPage: () -> Unit = {},
     onReopenClosed: () -> Unit = {},
@@ -335,7 +332,7 @@ fun BrowserMenuSheet(
                 }
             }
 
-            // Power Toggles Strip: True OLED Dark, Black & White, Link Panel, DevTools
+            // Power Toggles Strip: True OLED Dark, Black & White, DevTools
             StaggeredEntrance(index = 3) {
                 Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                     MenuTogglePill(
@@ -355,16 +352,8 @@ fun BrowserMenuSheet(
                         modifier = Modifier.weight(1f).testTag("menu_grayscale_toggle")
                     )
                     MenuTogglePill(
-                        icon = Icons.Outlined.TouchApp,
-                        label = "Panel",
-                        active = linkClickPanelEnabled,
-                        accent = Color(0xFF7C3AED),
-                        onClick = onToggleLinkClickPanel,
-                        modifier = Modifier.weight(1f).testTag("menu_link_panel_toggle")
-                    )
-                    MenuTogglePill(
                         icon = Icons.Outlined.Code,
-                        label = "Dev",
+                        label = "DevTools",
                         active = false,
                         accent = Color(0xFF0284C7),
                         onClick = { onDismiss(); onOpenDevTools() },

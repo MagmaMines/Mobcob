@@ -17,9 +17,11 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectDragGesturesAfterLongPress
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -79,13 +81,16 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
@@ -93,6 +98,9 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
@@ -165,15 +173,25 @@ fun StartPage(
     }
 
     val haptic = LocalHapticFeedback.current
+    val density = LocalDensity.current
     var isEditingShortcuts by remember { mutableStateOf(false) }
     var orderedShortcuts by remember { mutableStateOf(pinnedBookmarks.take(12)) }
-    LaunchedEffect(pinnedBookmarks) {
-        orderedShortcuts = pinnedBookmarks.take(12)
-    }
-
     var draggingId by remember { mutableStateOf<Long?>(null) }
     var dragDelta by remember { mutableStateOf(Offset.Zero) }
+    var dragAnchorGridOffset by remember { mutableStateOf(Offset.Zero) }
+    var dragStartInRoot by remember { mutableStateOf(Offset.Zero) }
+    var dragCellWidthDp by remember { mutableStateOf(80.dp) }
+    var rootOriginInWindow by remember { mutableStateOf(Offset.Zero) }
+    var gridOriginInWindow by remember { mutableStateOf(Offset.Zero) }
+    var trashBoundsInWindow by remember { mutableStateOf<Rect?>(null) }
     var isOverTrash by remember { mutableStateOf(false) }
+
+    LaunchedEffect(pinnedBookmarks, draggingId) {
+        if (draggingId == null) {
+            orderedShortcuts = pinnedBookmarks.take(12)
+        }
+    }
+    val currentShortcuts by rememberUpdatedState(orderedShortcuts)
     var renamingItem by remember { mutableStateOf<BookmarkEntity?>(null) }
     var actionMenuItemId by remember { mutableStateOf<Long?>(null) }
 
@@ -190,7 +208,13 @@ fun StartPage(
         }
     }
 
-    Box(modifier = modifier.fillMaxSize()) {
+    Box(
+        modifier = modifier
+            .fillMaxSize()
+            .onGloballyPositioned { coords ->
+                rootOriginInWindow = coords.positionInWindow()
+            }
+    ) {
         HomepageBackgroundLayer(
             settings = settings,
             isPrivate = isPrivate,
@@ -199,6 +223,7 @@ fun StartPage(
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
+            userScrollEnabled = draggingId == null,
             horizontalAlignment = Alignment.CenterHorizontally,
             contentPadding = PaddingValues(horizontal = Space.md, vertical = Space.sm)
         ) {
@@ -538,67 +563,13 @@ fun StartPage(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(Space.item)
                         ) {
-                            // Drag-to-Remove Trash Drop Zone appears smoothly while dragging
-                            AnimatedVisibility(
-                                visible = draggingId != null,
-                                enter = expandVertically(spring(dampingRatio = Spring.DampingRatioMediumBouncy)) + fadeIn(),
-                                exit = shrinkVertically() + fadeOut()
-                            ) {
-                                val trashBg by animateColorAsState(
-                                    targetValue = if (isOverTrash) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.92f),
-                                    animationSpec = tween(180),
-                                    label = "trash_bg"
-                                )
-                                val trashFg by animateColorAsState(
-                                    targetValue = if (isOverTrash) Color.White else MaterialTheme.colorScheme.onErrorContainer,
-                                    animationSpec = tween(180),
-                                    label = "trash_fg"
-                                )
-                                val trashScale by animateFloatAsState(
-                                    targetValue = if (isOverTrash) 1.04f else 1f,
-                                    animationSpec = spring(dampingRatio = 0.55f, stiffness = 420f),
-                                    label = "trash_scale"
-                                )
-                                Surface(
-                                    shape = RoundedCornerShape(20.dp),
-                                    color = trashBg,
-                                    shadowElevation = if (isOverTrash) 12.dp else 4.dp,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(54.dp)
-                                        .graphicsLayer {
-                                            scaleX = trashScale
-                                            scaleY = trashScale
-                                        }
-                                ) {
-                                    Row(
-                                        modifier = Modifier.fillMaxSize(),
-                                        horizontalArrangement = Arrangement.Center,
-                                        verticalAlignment = Alignment.CenterVertically
-                                    ) {
-                                        Icon(
-                                            if (isOverTrash) Icons.Rounded.DeleteForever else Icons.Outlined.DeleteOutline,
-                                            contentDescription = "Drop to remove shortcut",
-                                            tint = trashFg,
-                                            modifier = Modifier.size(22.dp)
-                                        )
-                                        Spacer(Modifier.width(8.dp))
-                                        Text(
-                                            text = if (isOverTrash) "Release to remove (Undo available)" else "Drag here to remove",
-                                            style = MaterialTheme.typography.labelLarge,
-                                            color = trashFg
-                                        )
-                                    }
-                                }
-                            }
-
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.SpaceBetween,
                                 verticalAlignment = Alignment.CenterVertically
                             ) {
                                 Text(
-                                    text = if (isEditingShortcuts) "Tap a site for Rename, Lock, or Delete" else "Favorites",
+                                    text = if (isEditingShortcuts) "Tap a site or double-tap for options" else "Favorites",
                                     style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
                                     color = heroTextColor
                                 )
@@ -641,21 +612,20 @@ fun StartPage(
                                 }
                             }
 
-                            // Clean frosted container housing crisp mobile-proportioned squircle icons
                             BoxWithConstraints(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .clip(RoundedCornerShape(20.dp))
-                                    .background(if (hasRichWallpaper) Color.Black.copy(alpha = 0.28f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.72f))
+                                    .background(
+                                        color = if (hasRichWallpaper) Color.Black.copy(alpha = 0.28f) else MaterialTheme.colorScheme.surface.copy(alpha = 0.72f),
+                                        shape = RoundedCornerShape(20.dp)
+                                    )
                                     .border(1.dp, borderStroke.copy(alpha = 0.65f), RoundedCornerShape(20.dp))
                                     .padding(vertical = 8.dp, horizontal = 6.dp)
                             ) {
-                                val density = LocalDensity.current
                                 val cols = 4
                                 val cellWidthDp = maxWidth / cols
                                 val cellWidthPx = with(density) { cellWidthDp.toPx() }
                                 val cellHeightPx = with(density) { 80.dp.toPx() }
-                                val trashZoneTopThresholdPx = with(density) { (-30).dp.toPx() }
 
                                 val totalItems = orderedShortcuts.size + 1 // +1 for Add slot
                                 val rowCount = (totalItems + cols - 1) / cols
@@ -665,135 +635,172 @@ fun StartPage(
                                     modifier = Modifier
                                         .fillMaxWidth()
                                         .height(gridHeightDp)
+                                        .onGloballyPositioned { coords ->
+                                            gridOriginInWindow = coords.positionInWindow()
+                                        }
                                 ) {
                                     orderedShortcuts.forEachIndexed { index, item ->
-                                        val isDragging = draggingId == item.id
-                                        val col = index % cols
-                                        val row = index / cols
-                                        val baseX = col * cellWidthPx
-                                        val baseY = row * cellHeightPx
+                                        key(item.id) {
+                                            val isDragging = draggingId == item.id
+                                            val col = index % cols
+                                            val row = index / cols
+                                            val baseX = col * cellWidthPx
+                                            val baseY = row * cellHeightPx
 
-                                        val animatedX by animateFloatAsState(
-                                            targetValue = if (isDragging) baseX + dragDelta.x else baseX,
-                                            animationSpec = if (isDragging) spring(stiffness = 2800f) else spring(dampingRatio = 0.72f, stiffness = 420f),
-                                            label = "tile_x_${item.id}"
-                                        )
-                                        val animatedY by animateFloatAsState(
-                                            targetValue = if (isDragging) baseY + dragDelta.y else baseY,
-                                            animationSpec = if (isDragging) spring(stiffness = 2800f) else spring(dampingRatio = 0.72f, stiffness = 420f),
-                                            label = "tile_y_${item.id}"
-                                        )
+                                            val animatedX by animateFloatAsState(
+                                                targetValue = baseX,
+                                                animationSpec = spring(dampingRatio = 0.74f, stiffness = 460f),
+                                                label = "tile_x_${item.id}"
+                                            )
+                                            val animatedY by animateFloatAsState(
+                                                targetValue = baseY,
+                                                animationSpec = spring(dampingRatio = 0.74f, stiffness = 460f),
+                                                label = "tile_y_${item.id}"
+                                            )
 
-                                        DraggableShortcutSquircle(
-                                            item = item,
-                                            isDragging = isDragging,
-                                            isOverTrash = isDragging && isOverTrash,
-                                            isEditing = isEditingShortcuts,
-                                            showMenu = actionMenuItemId == item.id,
-                                            labelColor = heroTextColor,
-                                            squircleBg = glassPill,
-                                            onClick = {
-                                                if (isEditingShortcuts) {
-                                                    actionMenuItemId = item.id
-                                                } else {
-                                                    onOpenUrl(item.url)
-                                                }
-                                            },
-                                            onDismissMenu = { actionMenuItemId = null },
-                                            onRename = {
-                                                actionMenuItemId = null
-                                                renamingItem = item
-                                            },
-                                            onToggleLock = {
-                                                actionMenuItemId = null
-                                                onToggleLockShortcut(item)
-                                            },
-                                            onDelete = {
-                                                actionMenuItemId = null
-                                                onDeleteShortcut(item)
-                                            },
-                                            onOpenNewTab = {
-                                                actionMenuItemId = null
-                                                onOpenInNewTab(item.url)
-                                            },
-                                            modifier = Modifier
-                                                .zIndex(if (isDragging) 20f else 1f)
-                                                .offset { IntOffset(animatedX.roundToInt(), animatedY.roundToInt()) }
-                                                .size(width = cellWidthDp, height = 80.dp)
-                                                .pointerInput(item.id, item.isLocked, orderedShortcuts.size) {
-                                                    detectDragGesturesAfterLongPress(
-                                                        onDragStart = {
-                                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                                            if (item.isLocked) {
-                                                                actionMenuItemId = item.id
-                                                                return@detectDragGesturesAfterLongPress
-                                                            }
-                                                            draggingId = item.id
-                                                            dragDelta = Offset.Zero
-                                                            isOverTrash = false
-                                                        },
-                                                        onDrag = { change, dragAmount ->
-                                                            if (draggingId != item.id) return@detectDragGesturesAfterLongPress
-                                                            change.consume()
-                                                            dragDelta += dragAmount
-                                                            val activeIdx = orderedShortcuts.indexOfFirst { it.id == item.id }
-                                                            if (activeIdx == -1) return@detectDragGesturesAfterLongPress
-                                                            val curCol = activeIdx % cols
-                                                            val curRow = activeIdx / cols
-                                                            val centerX = (curCol + 0.5f) * cellWidthPx + dragDelta.x
-                                                            val centerY = (curRow + 0.5f) * cellHeightPx + dragDelta.y
-
-                                                            if (centerY < trashZoneTopThresholdPx) {
-                                                                if (!isOverTrash) {
-                                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                    isOverTrash = true
-                                                                }
-                                                            } else {
-                                                                isOverTrash = false
-                                                                val targetCol = (centerX / cellWidthPx).toInt().coerceIn(0, cols - 1)
-                                                                val targetRow = (centerY / cellHeightPx).toInt().coerceIn(0, (orderedShortcuts.lastIndex) / cols)
-                                                                val targetIdx = (targetRow * cols + targetCol).coerceIn(0, orderedShortcuts.lastIndex)
-                                                                if (targetIdx != activeIdx && !orderedShortcuts[targetIdx].isLocked) {
-                                                                    val mutable = orderedShortcuts.toMutableList()
-                                                                    val moved = mutable.removeAt(activeIdx)
-                                                                    mutable.add(targetIdx, moved)
-                                                                    orderedShortcuts = mutable
-                                                                    // Shift dragDelta by slot displacement so finger stays glued to icon
-                                                                    val newCol = targetIdx % cols
-                                                                    val newRow = targetIdx / cols
-                                                                    dragDelta = Offset(
-                                                                        x = dragDelta.x - (newCol - curCol) * cellWidthPx,
-                                                                        y = dragDelta.y - (newRow - curRow) * cellHeightPx
-                                                                    )
-                                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
-                                                                }
-                                                            }
-                                                        },
-                                                        onDragEnd = {
-                                                            if (draggingId != item.id) return@detectDragGesturesAfterLongPress
-                                                            val totalDragDist = dragDelta.getDistance()
-                                                            val shouldDelete = isOverTrash
-                                                            val finishedItem = orderedShortcuts.firstOrNull { it.id == item.id }
-                                                            val newOrder = orderedShortcuts.map { it.id }
-                                                            draggingId = null
-                                                            dragDelta = Offset.Zero
-                                                            isOverTrash = false
-                                                            if (shouldDelete && finishedItem != null) {
-                                                                onDeleteShortcut(finishedItem)
-                                                            } else if (totalDragDist < 12f) {
-                                                                actionMenuItemId = item.id
-                                                            } else {
-                                                                onReorderShortcuts(newOrder)
-                                                            }
-                                                        },
-                                                        onDragCancel = {
-                                                            draggingId = null
-                                                            dragDelta = Offset.Zero
-                                                            isOverTrash = false
-                                                        }
+                                            // Dashed slot placeholder visible while the actual tile floats in the top-level overlay
+                                            if (isDragging) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .offset { IntOffset(animatedX.roundToInt(), animatedY.roundToInt()) }
+                                                        .size(width = cellWidthDp, height = 80.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(46.dp)
+                                                            .clip(RoundedCornerShape(14.dp))
+                                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.14f))
+                                                            .border(1.5.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
                                                     )
                                                 }
-                                        )
+                                            }
+
+                                            // Keep pointerInput anchored stationary at dragStart slot during drag so drag deltas never jump
+                                            val hostOffsetX = if (isDragging) dragAnchorGridOffset.x else animatedX
+                                            val hostOffsetY = if (isDragging) dragAnchorGridOffset.y else animatedY
+
+                                            DraggableShortcutSquircle(
+                                                item = item,
+                                                isDragging = isDragging,
+                                                hideVisual = isDragging,
+                                                isEditing = isEditingShortcuts,
+                                                showMenu = actionMenuItemId == item.id,
+                                                labelColor = heroTextColor,
+                                                squircleBg = glassPill,
+                                                onClick = {
+                                                    if (draggingId != null) return@DraggableShortcutSquircle
+                                                    if (isEditingShortcuts) {
+                                                        actionMenuItemId = item.id
+                                                    } else {
+                                                        onOpenUrl(item.url)
+                                                    }
+                                                },
+                                                onDoubleClick = {
+                                                    if (draggingId != null) return@DraggableShortcutSquircle
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    actionMenuItemId = item.id
+                                                },
+                                                onDismissMenu = { actionMenuItemId = null },
+                                                onRename = {
+                                                    actionMenuItemId = null
+                                                    renamingItem = item
+                                                },
+                                                onDelete = {
+                                                    actionMenuItemId = null
+                                                    onDeleteShortcut(item)
+                                                },
+                                                onOpenNewTab = {
+                                                    actionMenuItemId = null
+                                                    onOpenInNewTab(item.url)
+                                                },
+                                                modifier = Modifier
+                                                    .offset { IntOffset(hostOffsetX.roundToInt(), hostOffsetY.roundToInt()) }
+                                                    .size(width = cellWidthDp, height = 80.dp)
+                                                    .pointerInput(item.id, cellWidthPx, cellHeightPx) {
+                                                        var movedDuringDrag = false
+                                                        var totalTravelPx = 0f
+                                                        var startGridOffset = Offset.Zero
+                                                        detectDragGesturesAfterLongPress(
+                                                            onDragStart = {
+                                                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                                                movedDuringDrag = false
+                                                                totalTravelPx = 0f
+                                                                val liveIdx = currentShortcuts.indexOfFirst { it.id == item.id }.coerceAtLeast(0)
+                                                                val sCol = liveIdx % cols
+                                                                val sRow = liveIdx / cols
+                                                                startGridOffset = Offset(sCol * cellWidthPx, sRow * cellHeightPx)
+                                                                dragAnchorGridOffset = startGridOffset
+                                                                dragStartInRoot = (gridOriginInWindow - rootOriginInWindow) + startGridOffset
+                                                                dragCellWidthDp = cellWidthDp
+                                                                draggingId = item.id
+                                                                dragDelta = Offset.Zero
+                                                                isOverTrash = false
+                                                            },
+                                                            onDrag = { change, dragAmount ->
+                                                                if (draggingId != item.id) return@detectDragGesturesAfterLongPress
+                                                                change.consume()
+                                                                dragDelta += dragAmount
+                                                                totalTravelPx += dragAmount.getDistance()
+
+                                                                val curCenterInGrid = startGridOffset + dragDelta + Offset(cellWidthPx * 0.5f, cellHeightPx * 0.5f)
+                                                                val curCenterInWindow = gridOriginInWindow + curCenterInGrid
+                                                                val trashPad = with(density) { 20.dp.toPx() }
+                                                                val overTrashBox = trashBoundsInWindow?.inflate(trashPad)?.contains(curCenterInWindow) == true
+                                                                val aboveGridThreshold = curCenterInGrid.y < with(density) { (-34).dp.toPx() }
+                                                                val nowOverTrash = overTrashBox || aboveGridThreshold
+
+                                                                if (nowOverTrash) {
+                                                                    if (!isOverTrash) {
+                                                                        haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                        isOverTrash = true
+                                                                    }
+                                                                } else {
+                                                                    isOverTrash = false
+                                                                    val liveList = currentShortcuts
+                                                                    val activeIdx = liveList.indexOfFirst { it.id == item.id }
+                                                                    if (activeIdx != -1) {
+                                                                        val targetCol = (curCenterInGrid.x / cellWidthPx).toInt().coerceIn(0, cols - 1)
+                                                                        val targetRow = (curCenterInGrid.y / cellHeightPx).toInt().coerceIn(0, liveList.lastIndex / cols)
+                                                                        val targetIdx = (targetRow * cols + targetCol).coerceIn(0, liveList.lastIndex)
+                                                                        if (targetIdx != activeIdx) {
+                                                                            movedDuringDrag = true
+                                                                            val mutable = liveList.toMutableList()
+                                                                            val moved = mutable.removeAt(activeIdx)
+                                                                            mutable.add(targetIdx, moved)
+                                                                            orderedShortcuts = mutable
+                                                                            haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                                        }
+                                                                    }
+                                                                }
+                                                            },
+                                                            onDragEnd = {
+                                                                if (draggingId != item.id) return@detectDragGesturesAfterLongPress
+                                                                val shouldDelete = isOverTrash
+                                                                val liveList = currentShortcuts
+                                                                val finishedItem = liveList.firstOrNull { it.id == item.id }
+                                                                val newOrder = liveList.map { it.id }
+                                                                val wasMoved = movedDuringDrag || totalTravelPx >= 18f
+                                                                draggingId = null
+                                                                dragDelta = Offset.Zero
+                                                                isOverTrash = false
+                                                                if (shouldDelete && finishedItem != null) {
+                                                                    onDeleteShortcut(finishedItem)
+                                                                } else if (!wasMoved) {
+                                                                    actionMenuItemId = item.id
+                                                                } else {
+                                                                    onReorderShortcuts(newOrder)
+                                                                }
+                                                            },
+                                                            onDragCancel = {
+                                                                draggingId = null
+                                                                dragDelta = Offset.Zero
+                                                                isOverTrash = false
+                                                            }
+                                                        )
+                                                    }
+                                            )
+                                        }
                                     }
 
                                     // Crisp "+ Add" slot anchored at end of grid
@@ -915,6 +922,89 @@ fun StartPage(
             }
         }
 
+        // Floating Drag-to-Remove Trash Drop Zone (overlaid without shifting grid layout!)
+        AnimatedVisibility(
+            visible = draggingId != null,
+            enter = fadeIn(tween(150)) + scaleIn(initialScale = 0.92f),
+            exit = fadeOut(tween(120)) + scaleOut(targetScale = 0.94f),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(horizontal = 24.dp, vertical = 14.dp)
+                .zIndex(50f)
+        ) {
+            val trashBg by animateColorAsState(
+                targetValue = if (isOverTrash) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.96f),
+                animationSpec = tween(160),
+                label = "trash_bg"
+            )
+            val trashFg by animateColorAsState(
+                targetValue = if (isOverTrash) Color.White else MaterialTheme.colorScheme.onErrorContainer,
+                animationSpec = tween(160),
+                label = "trash_fg"
+            )
+            val trashScale by animateFloatAsState(
+                targetValue = if (isOverTrash) 1.05f else 1f,
+                animationSpec = spring(dampingRatio = 0.55f, stiffness = 420f),
+                label = "trash_scale"
+            )
+            Surface(
+                shape = RoundedCornerShape(99.dp),
+                color = trashBg,
+                shadowElevation = if (isOverTrash) 14.dp else 6.dp,
+                modifier = Modifier
+                    .height(48.dp)
+                    .onGloballyPositioned { coords ->
+                        trashBoundsInWindow = coords.boundsInWindow()
+                    }
+                    .graphicsLayer {
+                        scaleX = trashScale
+                        scaleY = trashScale
+                    }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 20.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Icon(
+                        if (isOverTrash) Icons.Rounded.DeleteForever else Icons.Outlined.DeleteOutline,
+                        contentDescription = "Drop to remove shortcut",
+                        tint = trashFg,
+                        modifier = Modifier.size(20.dp)
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = if (isOverTrash) "Release to remove" else "Drag up to remove",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = trashFg
+                    )
+                }
+            }
+        }
+
+        // Top-level floating dragged icon overlay so the tile NEVER clips or disappears while dragging
+        val draggedShortcut = draggingId?.let { id -> orderedShortcuts.firstOrNull { it.id == id } }
+        if (draggedShortcut != null) {
+            val floatingPos = dragStartInRoot + dragDelta
+            ShortcutSquircleTile(
+                item = draggedShortcut,
+                isDragging = true,
+                isOverTrash = isOverTrash,
+                isEditing = isEditingShortcuts,
+                showMenu = false,
+                labelColor = heroTextColor,
+                squircleBg = glassPill,
+                onDismissMenu = {},
+                onRename = {},
+                onDelete = {},
+                onOpenNewTab = {},
+                modifier = Modifier
+                    .zIndex(60f)
+                    .offset { IntOffset(floatingPos.x.roundToInt(), floatingPos.y.roundToInt()) }
+                    .size(width = dragCellWidthDp, height = 80.dp)
+            )
+        }
+
         // Rename Shortcut Dialog
         renamingItem?.let { target ->
             var newTitle by remember(target.id) { mutableStateOf(target.title) }
@@ -947,19 +1037,58 @@ fun StartPage(
     }
 }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun DraggableShortcutSquircle(
     item: BookmarkEntity,
     isDragging: Boolean,
-    isOverTrash: Boolean,
+    hideVisual: Boolean,
     isEditing: Boolean,
     showMenu: Boolean,
     labelColor: Color,
     squircleBg: Color,
     onClick: () -> Unit,
+    onDoubleClick: () -> Unit,
     onDismissMenu: () -> Unit,
     onRename: () -> Unit,
-    onToggleLock: () -> Unit,
+    onDelete: () -> Unit,
+    onOpenNewTab: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    ShortcutSquircleTile(
+        item = item,
+        isDragging = isDragging,
+        isOverTrash = false,
+        hideVisual = hideVisual,
+        isEditing = isEditing,
+        showMenu = showMenu,
+        labelColor = labelColor,
+        squircleBg = squircleBg,
+        onDismissMenu = onDismissMenu,
+        onRename = onRename,
+        onDelete = onDelete,
+        onOpenNewTab = onOpenNewTab,
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .combinedClickable(
+                onClick = onClick,
+                onDoubleClick = onDoubleClick
+            )
+    )
+}
+
+@Composable
+private fun ShortcutSquircleTile(
+    item: BookmarkEntity,
+    isDragging: Boolean,
+    isOverTrash: Boolean,
+    hideVisual: Boolean = false,
+    isEditing: Boolean,
+    showMenu: Boolean,
+    labelColor: Color,
+    squircleBg: Color,
+    onDismissMenu: () -> Unit,
+    onRename: () -> Unit,
     onDelete: () -> Unit,
     onOpenNewTab: () -> Unit,
     modifier: Modifier = Modifier
@@ -967,7 +1096,7 @@ private fun DraggableShortcutSquircle(
     val faviconUrl = BrowserWorkerPool.faviconUrlFor(item.url)
     val fallbackInitial = UrlHelper.initialLetter(item.title, item.url)
 
-    val jiggle = if (isEditing && !isDragging && !item.isLocked) {
+    val jiggle = if (isEditing && !isDragging) {
         val infinite = rememberInfiniteTransition(label = "jiggle_${item.id}")
         val rot by infinite.animateFloat(
             initialValue = -2.2f,
@@ -985,7 +1114,7 @@ private fun DraggableShortcutSquircle(
 
     val scale by animateFloatAsState(
         targetValue = when {
-            isOverTrash -> 0.82f
+            isOverTrash -> 0.88f
             isDragging -> 1.15f
             else -> 1f
         },
@@ -994,8 +1123,12 @@ private fun DraggableShortcutSquircle(
     )
 
     val alpha by animateFloatAsState(
-        targetValue = if (isOverTrash) 0.55f else 1f,
-        animationSpec = tween(140),
+        targetValue = when {
+            hideVisual -> 0f
+            isOverTrash -> 0.72f
+            else -> 1f
+        },
+        animationSpec = tween(120),
         label = "shortcut_alpha_${item.id}"
     )
 
@@ -1006,9 +1139,7 @@ private fun DraggableShortcutSquircle(
                 scaleY = scale
                 rotationZ = jiggle
                 this.alpha = alpha
-            }
-            .clip(RoundedCornerShape(16.dp))
-            .clickable(enabled = !isDragging, onClick = onClick),
+            },
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center
     ) {
@@ -1016,7 +1147,7 @@ private fun DraggableShortcutSquircle(
             Surface(
                 shape = RoundedCornerShape(14.dp),
                 color = squircleBg,
-                shadowElevation = if (isDragging) 12.dp else 3.dp,
+                shadowElevation = if (isDragging) 14.dp else 3.dp,
                 modifier = Modifier
                     .padding(top = 4.dp, end = 4.dp, start = 4.dp)
                     .size(46.dp)
@@ -1058,27 +1189,7 @@ private fun DraggableShortcutSquircle(
                 }
             }
 
-            // Lock badge when shortcut is pinned/locked in place
-            if (item.isLocked && !isEditing) {
-                Box(
-                    modifier = Modifier
-                        .size(20.dp)
-                        .clip(CircleShape)
-                        .background(MaterialTheme.colorScheme.primary)
-                        .border(1.5.dp, MaterialTheme.colorScheme.surface, CircleShape)
-                        .testTag("shortcut_locked_badge_${item.id}"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        Icons.Rounded.Lock,
-                        contentDescription = "${item.title} locked in place",
-                        tint = contrastOn(MaterialTheme.colorScheme.primary),
-                        modifier = Modifier.size(11.dp)
-                    )
-                }
-            }
-
-            // Crisp animated action badge in Edit mode (Lock shows lock; unlocked shows More/Delete)
+            // Crisp animated delete badge in Edit mode
             androidx.compose.animation.AnimatedVisibility(
                 visible = isEditing && !isDragging,
                 enter = scaleIn(spring(dampingRatio = 0.5f)) + fadeIn(),
@@ -1086,17 +1197,18 @@ private fun DraggableShortcutSquircle(
             ) {
                 Box(
                     modifier = Modifier
+                        .minimumInteractiveComponentSize()
                         .size(24.dp)
                         .clip(CircleShape)
-                        .background(if (item.isLocked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error)
+                        .background(MaterialTheme.colorScheme.error)
                         .border(1.5.dp, Color.White, CircleShape)
-                        .clickable { if (item.isLocked) onClick() else onDelete() }
+                        .clickable { onDelete() }
                         .testTag("shortcut_badge_${item.id}"),
                     contentAlignment = Alignment.Center
                 ) {
                     Icon(
-                        imageVector = if (item.isLocked) Icons.Rounded.Lock else Icons.Rounded.Close,
-                        contentDescription = if (item.isLocked) "Locked shortcut options" else "Remove ${item.title}",
+                        imageVector = Icons.Rounded.Close,
+                        contentDescription = "Remove ${item.title}",
                         tint = Color.White,
                         modifier = Modifier.size(13.dp)
                     )
@@ -1108,37 +1220,22 @@ private fun DraggableShortcutSquircle(
                 onDismissRequest = onDismissMenu
             ) {
                 DropdownMenuItem(
-                    text = { Text("Rename") },
-                    leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
-                    onClick = onRename
-                )
-                DropdownMenuItem(
-                    text = { Text(if (item.isLocked) "Unlock position" else "Lock in place") },
-                    leadingIcon = {
-                        Icon(
-                            if (item.isLocked) Icons.Outlined.LockOpen else Icons.Outlined.Lock,
-                            contentDescription = null
-                        )
-                    },
-                    onClick = onToggleLock
-                )
-                DropdownMenuItem(
                     text = { Text("Open in new tab") },
                     leadingIcon = { Icon(Icons.Outlined.OpenInNew, contentDescription = null) },
                     onClick = onOpenNewTab
                 )
                 DropdownMenuItem(
-                    text = {
-                        Text(
-                            if (item.isLocked) "Delete (unlock first)" else "Delete",
-                            color = if (item.isLocked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
-                        )
-                    },
+                    text = { Text("Rename") },
+                    leadingIcon = { Icon(Icons.Outlined.Edit, contentDescription = null) },
+                    onClick = onRename
+                )
+                DropdownMenuItem(
+                    text = { Text("Remove", color = MaterialTheme.colorScheme.error) },
                     leadingIcon = {
                         Icon(
                             Icons.Outlined.DeleteOutline,
                             contentDescription = null,
-                            tint = if (item.isLocked) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.error
+                            tint = MaterialTheme.colorScheme.error
                         )
                     },
                     onClick = onDelete

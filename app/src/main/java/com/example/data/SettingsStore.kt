@@ -42,7 +42,6 @@ class SettingsStore(private val context: Context) {
         val BLOCK_AUTOPLAY = booleanPreferencesKey("block_autoplay")
         val WEBRTC_PRIVACY_MODE = booleanPreferencesKey("webrtc_privacy_mode")
         val AD_BLOCKER_ENABLED = booleanPreferencesKey("ad_blocker_enabled")
-        val SMART_VIEWPORT_LOADING = booleanPreferencesKey("smart_viewport_loading")
         val TRACKER_SHIELD = booleanPreferencesKey("tracker_shield")
         val OFFLINE_FIRST_MODE = booleanPreferencesKey("offline_first_mode")
         val DESKTOP_MODE_DEFAULT = booleanPreferencesKey("desktop_mode_default")
@@ -65,16 +64,14 @@ class SettingsStore(private val context: Context) {
         val WALLPAPER_CROP_OFFSET_Y = androidx.datastore.preferences.core.floatPreferencesKey("wallpaper_crop_offset_y")
         val WALLPAPER_DIM_ALPHA = androidx.datastore.preferences.core.floatPreferencesKey("wallpaper_dim_alpha")
         val OFFSCREEN_PRE_RASTER = booleanPreferencesKey("offscreen_pre_raster")
-        val DNS_PRECONNECT = booleanPreferencesKey("dns_preconnect")
         val LITE_DATA_SAVER = booleanPreferencesKey("lite_data_saver")
         val ENCRYPT_HISTORY_AT_REST = booleanPreferencesKey("encrypt_history_at_rest")
         val WIPE_COOKIES_ON_EXIT = booleanPreferencesKey("wipe_cookies_on_exit")
         val STRIP_TRACKING_ON_COPY = booleanPreferencesKey("strip_tracking_on_copy")
         val OLED_DARK_MODE = booleanPreferencesKey("oled_dark_mode")
-        val BLOCK_THIRD_PARTY_SCRIPTS = booleanPreferencesKey("block_third_party_scripts")
         val GRAYSCALE_MODE = booleanPreferencesKey("grayscale_mode")
-        val LINK_CLICK_PANEL_ENABLED = booleanPreferencesKey("link_click_panel_enabled")
-        val LINK_PANEL_V2_MIGRATED = booleanPreferencesKey("link_panel_v2_migrated")
+        val SAFETY_ALERTS_ENABLED = booleanPreferencesKey("safety_alerts_enabled")
+        val OPEN_LINKS_IN_APPS = booleanPreferencesKey("open_links_in_apps")
     }
 
     private fun readSettings(prefs: Preferences): BrowserSettings = BrowserSettings(
@@ -109,7 +106,6 @@ class SettingsStore(private val context: Context) {
         blockAutoplay = prefs[Keys.BLOCK_AUTOPLAY] ?: true,
         webrtcPrivacyMode = prefs[Keys.WEBRTC_PRIVACY_MODE] ?: true,
         adBlockerEnabled = prefs[Keys.AD_BLOCKER_ENABLED] ?: true,
-        smartViewportLoading = prefs[Keys.SMART_VIEWPORT_LOADING] ?: true,
         trackerShield = prefs[Keys.TRACKER_SHIELD] ?: true,
         offlineFirstMode = prefs[Keys.OFFLINE_FIRST_MODE] ?: false,
         desktopModeDefault = prefs[Keys.DESKTOP_MODE_DEFAULT] ?: false,
@@ -134,19 +130,14 @@ class SettingsStore(private val context: Context) {
         wallpaperCropOffsetY = prefs[Keys.WALLPAPER_CROP_OFFSET_Y] ?: 0f,
         wallpaperDimAlpha = prefs[Keys.WALLPAPER_DIM_ALPHA] ?: 0.28f,
         offscreenPreRaster = prefs[Keys.OFFSCREEN_PRE_RASTER] ?: true,
-        dnsPreconnect = prefs[Keys.DNS_PRECONNECT] ?: true,
         liteDataSaver = prefs[Keys.LITE_DATA_SAVER] ?: false,
         encryptHistoryAtRest = prefs[Keys.ENCRYPT_HISTORY_AT_REST] ?: true,
         wipeCookiesOnExit = prefs[Keys.WIPE_COOKIES_ON_EXIT] ?: false,
         stripTrackingOnCopy = prefs[Keys.STRIP_TRACKING_ON_COPY] ?: true,
         oledDarkMode = prefs[Keys.OLED_DARK_MODE] ?: false,
-        blockThirdPartyScripts = prefs[Keys.BLOCK_THIRD_PARTY_SCRIPTS] ?: false,
         grayscaleMode = prefs[Keys.GRAYSCALE_MODE] ?: false,
-        linkClickPanelEnabled = if (prefs[Keys.LINK_PANEL_V2_MIGRATED] == true) {
-            prefs[Keys.LINK_CLICK_PANEL_ENABLED] ?: false
-        } else {
-            false
-        }
+        safetyAlertsEnabled = prefs[Keys.SAFETY_ALERTS_ENABLED] ?: false,
+        openLinksInApps = prefs[Keys.OPEN_LINKS_IN_APPS] ?: true
     )
 
     val settingsFlow: Flow<BrowserSettings> = context.mobcobDataStore.data.map { readSettings(it) }
@@ -177,7 +168,6 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.BLOCK_AUTOPLAY] = next.blockAutoplay
             prefs[Keys.WEBRTC_PRIVACY_MODE] = next.webrtcPrivacyMode
             prefs[Keys.AD_BLOCKER_ENABLED] = next.adBlockerEnabled
-            prefs[Keys.SMART_VIEWPORT_LOADING] = next.smartViewportLoading
             prefs[Keys.TRACKER_SHIELD] = next.trackerShield
             prefs[Keys.OFFLINE_FIRST_MODE] = next.offlineFirstMode
             prefs[Keys.DESKTOP_MODE_DEFAULT] = next.desktopModeDefault
@@ -200,16 +190,14 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.WALLPAPER_CROP_OFFSET_Y] = next.wallpaperCropOffsetY.coerceIn(-1f, 1f)
             prefs[Keys.WALLPAPER_DIM_ALPHA] = next.wallpaperDimAlpha.coerceIn(0.05f, 0.78f)
             prefs[Keys.OFFSCREEN_PRE_RASTER] = next.offscreenPreRaster
-            prefs[Keys.DNS_PRECONNECT] = next.dnsPreconnect
             prefs[Keys.LITE_DATA_SAVER] = next.liteDataSaver
             prefs[Keys.ENCRYPT_HISTORY_AT_REST] = next.encryptHistoryAtRest
             prefs[Keys.WIPE_COOKIES_ON_EXIT] = next.wipeCookiesOnExit
             prefs[Keys.STRIP_TRACKING_ON_COPY] = next.stripTrackingOnCopy
             prefs[Keys.OLED_DARK_MODE] = next.oledDarkMode
-            prefs[Keys.BLOCK_THIRD_PARTY_SCRIPTS] = next.blockThirdPartyScripts
             prefs[Keys.GRAYSCALE_MODE] = next.grayscaleMode
-            prefs[Keys.LINK_CLICK_PANEL_ENABLED] = next.linkClickPanelEnabled
-            prefs[Keys.LINK_PANEL_V2_MIGRATED] = true
+            prefs[Keys.SAFETY_ALERTS_ENABLED] = next.safetyAlertsEnabled
+            prefs[Keys.OPEN_LINKS_IN_APPS] = next.openLinksInApps
         }
     }
 }

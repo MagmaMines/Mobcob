@@ -48,67 +48,35 @@ import java.util.Locale
 
 object MobcobWebViewFactory {
 
-    private const val DESKTOP_USER_AGENT =
-        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 MobcobBrowser/1.0"
-
-    private val SMART_VIEWPORT_JS = """
-        (function(){
-          try {
-            if (window.__mobcobViewportOptimized) return;
-            window.__mobcobViewportOptimized = true;
-            var imgs = document.querySelectorAll('img:not([loading])');
-            for (var i = 0; i < imgs.length; i++) {
-              var rect = imgs[i].getBoundingClientRect();
-              if (rect.top > window.innerHeight * 1.2) {
-                imgs[i].setAttribute('loading', 'lazy');
-              }
-              if (!imgs[i].getAttribute('decoding')) {
-                imgs[i].setAttribute('decoding', 'async');
-              }
-            }
-            var frames = document.querySelectorAll('iframe:not([loading])');
-            for (var j = 0; j < frames.length; j++) {
-              var src = (frames[j].getAttribute('src') || '').toLowerCase();
-              if (src.indexOf('auth') !== -1 || src.indexOf('login') !== -1 || src.indexOf('signin') !== -1 ||
-                  src.indexOf('account') !== -1 || src.indexOf('captcha') !== -1 || src.indexOf('turnstile') !== -1) {
-                continue;
-              }
-              var fRect = frames[j].getBoundingClientRect();
-              if (fRect.top > window.innerHeight * 1.25) {
-                frames[j].setAttribute('loading', 'lazy');
-              }
-            }
-          } catch(e){}
-        })();
-    """.trimIndent()
-
-    // Fixes shrunk login/auth pages (e.g. NYT, OAuth modals) missing a mobile viewport meta tag
-    private val ENSURE_VIEWPORT_JS = """
-        (function(){
-          try {
-            var meta = document.querySelector('meta[name="viewport"]');
-            if (!meta) {
-              meta = document.createElement('meta');
-              meta.name = 'viewport';
-              meta.content = 'width=device-width, initial-scale=1.0';
-              var head = document.head || document.getElementsByTagName('head')[0];
-              if (head) head.appendChild(meta);
-            } else {
-              var c = (meta.getAttribute('content') || '').toLowerCase();
-              if (c.indexOf('width=') === -1 && c.indexOf('initial-scale=') === -1) {
-                meta.setAttribute('content', 'width=device-width, initial-scale=1.0, ' + c);
-              }
-            }
-          } catch(e){}
-        })();
-    """.trimIndent()
-
+    private var cachedDesktopUa: String? = null
     private var cachedMobileUa: String? = null
+
+    data class FileChooserRequest(
+        val acceptTypes: Array<String>,
+        val allowMultiple: Boolean,
+        val captureEnabled: Boolean
+    )
+
+    private fun extractChromeVersion(context: Context): String {
+        val defaultUa = runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull().orEmpty()
+        val match = Regex("Chrome/([0-9.]+)").find(defaultUa)
+        return match?.groupValues?.getOrNull(1)?.takeIf { it.isNotBlank() } ?: "131.0.0.0"
+    }
+
+    private fun buildChromeDesktopUserAgent(context: Context): String {
+        cachedDesktopUa?.let { return it }
+        val ver = extractChromeVersion(context)
+        val ua = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/$ver Safari/537.36"
+        cachedDesktopUa = ua
+        return ua
+    }
+
+    fun chromeMobileUserAgent(context: Context): String = buildChromeMobileUserAgent(context)
 
     private fun buildChromeMobileUserAgent(context: Context): String {
         cachedMobileUa?.let { return it }
         val defaultUa = runCatching { WebSettings.getDefaultUserAgent(context) }.getOrNull().orEmpty()
-        // Strip the '; wv' WebView token & 'Version/4.0 ' so sites like NYT & Google serve full Chrome mobile UI
+        // Strip the '; wv' WebView token & 'Version/4.0 ' so sites serve full Chrome mobile UI
         val cleaned = if (defaultUa.isNotBlank()) {
             defaultUa
                 .replace("; wv)", ")")
@@ -123,7 +91,35 @@ object MobcobWebViewFactory {
         return cleaned
     }
 
-    private fun buildHitTestJs(xCss: Float, yCss: Float): String = """
+    fun normalizeWebUrl(raw: String?, basePageUrl: String?): String {
+        val candidate = raw?.trim().orEmpty()
+        if (candidate.isBlank()) return ""
+        if (candidate.startsWith("//")) {
+            val baseScheme = runCatching { Uri.parse(basePageUrl).scheme }.getOrNull()
+                ?.takeIf { it == "http" || it == "https" } ?: "https"
+            return "$baseScheme:$candidate"
+        }
+        if (candidate.startsWith("http://", true) ||
+            candidate.startsWith("https://", true) ||
+            candidate.startsWith("data:", true) ||
+            candidate.startsWith("blob:", true)
+        ) {
+            return candidate
+        }
+        if (!basePageUrl.isNullOrBlank()) {
+            return runCatching { java.net.URL(java.net.URL(basePageUrl), candidate).toString() }
+                .getOrDefault(candidate)
+        }
+        return candidate
+    }
+
+    private fun buildHitTestJs(
+        normX: Float,
+        normY: Float,
+        preferImage: Boolean,
+        nativeImgSrc: String,
+        nativeLinkHref: String
+    ): String = """
         (function(){
           function esc(v){
             try { return (window.CSS && CSS.escape) ? CSS.escape(v) : String(v).replace(/[^a-zA-Z0-9_-]/g,'\\$&'); }
@@ -139,44 +135,31 @@ object MobcobWebViewFactory {
             }
             return s;
           }
-          function stampTap(el){
-            try {
-              var prev = document.querySelectorAll('[data-mobcob-tap]');
-              for (var i=0;i<prev.length;i++) prev[i].removeAttribute('data-mobcob-tap');
-              var tok = String(Date.now());
-              el.setAttribute('data-mobcob-tap', tok);
-              return '[data-mobcob-tap="' + tok + '"]';
-            } catch(e){ return selOf(el); }
+          function absUrl(u){
+            if (!u) return '';
+            try { return new URL(u, location.href).href; } catch(e) { return u; }
           }
           try {
-            var el = document.elementFromPoint($xCss, $yCss);
+            var vx = Math.max(0, Math.min(window.innerWidth - 1, ($normX) * window.innerWidth));
+            var vy = Math.max(0, Math.min(window.innerHeight - 1, ($normY) * window.innerHeight));
+            var el = document.elementFromPoint(vx, vy);
             if (!el) return JSON.stringify({});
             var link = el.closest ? el.closest('a[href]') : null;
-            var btn = el.closest ? el.closest('button,[role="button"],input[type="submit"],input[type="button"]') : null;
             var video = el.tagName === 'VIDEO' ? el : (el.closest ? el.closest('video') : null);
             var audio = el.tagName === 'AUDIO' ? el : (el.closest ? el.closest('audio') : null);
-            var directImg = (el.tagName === 'IMG') ? el : ((el.closest && el.closest('picture')) ? el.closest('picture').querySelector('img') : null);
+            var directImg = null;
+            if (el.tagName === 'IMG') {
+              directImg = el;
+            } else if (el.closest && el.closest('picture')) {
+              directImg = el.closest('picture').querySelector('img');
+            } else if ($preferImage) {
+              if (link) directImg = link.querySelector('img');
+              if (!directImg && el.closest && el.closest('figure')) directImg = el.closest('figure').querySelector('img');
+            }
             var pUrl = location.href || '';
             var pTitle = document.title || '';
-
-            function pulse(node){
-              try {
-                if (!node || !node.style) return;
-                var prevTr = node.style.transition;
-                var prevTf = node.style.transform;
-                var prevSh = node.style.boxShadow;
-                node.style.transition = 'transform 160ms cubic-bezier(0.22,1,0.36,1), box-shadow 180ms ease';
-                node.style.transform = 'scale(0.97)';
-                node.style.boxShadow = '0 0 0 3px rgba(59,130,246,0.32)';
-                setTimeout(function(){
-                  try {
-                    node.style.transform = prevTf;
-                    node.style.boxShadow = prevSh;
-                    setTimeout(function(){ try { node.style.transition = prevTr; } catch(e){} }, 180);
-                  } catch(e){}
-                }, 260);
-              } catch(e){}
-            }
+            var nImg = ${JSONObject.quote(nativeImgSrc)};
+            var nLink = ${JSONObject.quote(nativeLinkHref)};
 
             if (video) {
               var vSrc = video.currentSrc || video.src || '';
@@ -184,28 +167,26 @@ object MobcobWebViewFactory {
                 var srcNode = video.querySelector('source[src]');
                 if (srcNode) vSrc = srcNode.src;
               }
+              vSrc = absUrl(vSrc);
               var isBlob = vSrc.indexOf('blob:') === 0 || !vSrc;
-              pulse(video);
-              return JSON.stringify({ kind: 'VIDEO', url: vSrc || pUrl, linkUrl: link ? link.href : '', text: video.title || pTitle || 'Video', protectedStream: isBlob, selector: selOf(video), tag: video.tagName.toLowerCase(), pageUrl: pUrl, pageTitle: pTitle });
+              return JSON.stringify({ kind: 'VIDEO', url: vSrc || pUrl, linkUrl: absUrl(link ? link.href : nLink), text: video.title || pTitle || 'Video', protectedStream: isBlob, selector: selOf(video), tag: video.tagName.toLowerCase(), pageUrl: pUrl, pageTitle: pTitle });
             }
             if (audio) {
-              var aSrc = audio.currentSrc || audio.src || '';
-              pulse(audio);
-              return JSON.stringify({ kind: 'AUDIO', url: aSrc || pUrl, linkUrl: link ? link.href : '', text: audio.title || 'Audio', protectedStream: aSrc.indexOf('blob:') === 0, selector: selOf(audio), tag: audio.tagName.toLowerCase(), pageUrl: pUrl, pageTitle: pTitle });
+              var aSrc = absUrl(audio.currentSrc || audio.src || '');
+              return JSON.stringify({ kind: 'AUDIO', url: aSrc || pUrl, linkUrl: absUrl(link ? link.href : nLink), text: audio.title || 'Audio', protectedStream: aSrc.indexOf('blob:') === 0, selector: selOf(audio), tag: audio.tagName.toLowerCase(), pageUrl: pUrl, pageTitle: pTitle });
             }
-            if (directImg && (directImg.currentSrc || directImg.src)) {
-              pulse(directImg);
-              return JSON.stringify({ kind: 'IMAGE', url: directImg.currentSrc || directImg.src, linkUrl: link ? link.href : '', text: directImg.alt || (link ? (link.innerText || '').trim().slice(0, 120) : ''), protectedStream: false, selector: selOf(directImg), tag: 'img', pageUrl: pUrl, pageTitle: pTitle });
+            var imgSrc = directImg ? absUrl(directImg.currentSrc || directImg.src || '') : absUrl(nImg);
+            var resolvedLink = absUrl((link && link.href) ? link.href : nLink);
+            if ($preferImage && imgSrc) {
+              var imgLabel = (directImg && directImg.alt) ? directImg.alt : (link ? (link.innerText || link.getAttribute('aria-label') || '').trim().slice(0, 120) : '');
+              return JSON.stringify({ kind: 'IMAGE', url: imgSrc, linkUrl: resolvedLink, text: imgLabel, protectedStream: imgSrc.indexOf('blob:') === 0 || imgSrc.indexOf('data:') === 0, selector: directImg ? selOf(directImg) : 'img', tag: 'img', pageUrl: pUrl, pageTitle: pTitle });
             }
-            if (link && link.href) {
-              pulse(link);
-              return JSON.stringify({ kind: 'LINK', url: link.href, linkUrl: link.href, text: (link.innerText || link.textContent || link.getAttribute('aria-label') || '').trim().slice(0, 140), protectedStream: false, selector: selOf(link), tag: 'a', pageUrl: pUrl, pageTitle: pTitle });
+            if (directImg && imgSrc) {
+              return JSON.stringify({ kind: 'IMAGE', url: imgSrc, linkUrl: resolvedLink, text: directImg.alt || (link ? (link.innerText || '').trim().slice(0, 120) : ''), protectedStream: imgSrc.indexOf('blob:') === 0 || imgSrc.indexOf('data:') === 0, selector: selOf(directImg), tag: 'img', pageUrl: pUrl, pageTitle: pTitle });
             }
-            if (btn) {
-              var bText = (btn.innerText || btn.value || btn.getAttribute('aria-label') || btn.title || 'Button').trim().slice(0, 120);
-              var formAction = (btn.form && btn.form.action) ? btn.form.action : pUrl;
-              pulse(btn);
-              return JSON.stringify({ kind: 'BUTTON', url: formAction || pUrl, linkUrl: formAction || pUrl, text: bText, protectedStream: false, selector: stampTap(btn), tag: btn.tagName.toLowerCase(), pageUrl: pUrl, pageTitle: pTitle });
+            if (resolvedLink) {
+              var lText = link ? (link.innerText || link.textContent || link.getAttribute('aria-label') || '').trim().slice(0, 140) : '';
+              return JSON.stringify({ kind: 'LINK', url: resolvedLink, linkUrl: resolvedLink, text: lText, protectedStream: false, selector: link ? selOf(link) : 'a', tag: 'a', pageUrl: pUrl, pageTitle: pTitle });
             }
             return JSON.stringify({});
           } catch(e) {
@@ -214,330 +195,36 @@ object MobcobWebViewFactory {
         })();
     """.trimIndent()
 
-    private const val ELEMENT_TAP_BRIDGE_JS = """
-        (function(){
-          if (window.__mobcobTapHooked) return;
-          window.__mobcobTapHooked = true;
-          function esc(v){
-            try { return (window.CSS && CSS.escape) ? CSS.escape(v) : String(v).replace(/[^a-zA-Z0-9_-]/g,'\\$&'); }
-            catch(e){ return ''; }
-          }
-          function selOf(el){
-            if (!el || !el.tagName) return '';
-            var s = el.tagName.toLowerCase();
-            if (el.id) { var eid = esc(el.id); if (eid) return s + '#' + eid; }
-            if (el.className && typeof el.className === 'string') {
-              var cls = el.className.trim().split(/\s+/).filter(function(c){ return c && c.indexOf(':')===-1 && c.indexOf('[')===-1; }).slice(0,2).map(esc).filter(Boolean);
-              if (cls.length) s += '.' + cls.join('.');
-            }
-            return s;
-          }
-          function stampTap(el){
-            try {
-              var prev = document.querySelectorAll('[data-mobcob-tap]');
-              for (var i=0;i<prev.length;i++) prev[i].removeAttribute('data-mobcob-tap');
-              var tok = String(Date.now());
-              el.setAttribute('data-mobcob-tap', tok);
-              return '[data-mobcob-tap="' + tok + '"]';
-            } catch(e){ return selOf(el); }
-          }
-          document.addEventListener('click', function(ev){
-            try {
-              if (!window.__mobcobLinkPanelEnabled || window.__mobcobBypassClick) return;
-              var t = ev.target;
-              if (!t || !t.closest) return;
-              var link = t.closest('a[href]');
-              if (link && link.href && /^https?:\/\//i.test(link.href)) {
-                var imgIn = t.tagName === 'IMG' ? t : null;
-                ev.preventDefault();
-                ev.stopPropagation();
-                if (window.MobcobLinkBridge && window.MobcobLinkBridge.onElementTap) {
-                  window.MobcobLinkBridge.onElementTap(JSON.stringify({
-                    kind: imgIn ? 'IMAGE' : 'LINK',
-                    url: imgIn ? (imgIn.currentSrc || imgIn.src || link.href) : link.href,
-                    linkUrl: link.href,
-                    text: (link.innerText || link.textContent || link.getAttribute('aria-label') || (imgIn ? imgIn.alt : '') || '').trim().slice(0, 140),
-                    protectedStream: false,
-                    selector: selOf(link),
-                    tag: link.tagName.toLowerCase(),
-                    pageUrl: location.href || '',
-                    pageTitle: document.title || ''
-                  }));
-                }
-                return;
-              }
-              var btn = t.closest('button,[role="button"],input[type="submit"],input[type="button"]');
-              if (btn) {
-                ev.preventDefault();
-                ev.stopPropagation();
-                var bText = (btn.innerText || btn.value || btn.getAttribute('aria-label') || btn.title || 'Button').trim().slice(0, 120);
-                var formAction = (btn.form && btn.form.action) ? btn.form.action : (location.href || '');
-                if (window.MobcobLinkBridge && window.MobcobLinkBridge.onElementTap) {
-                  window.MobcobLinkBridge.onElementTap(JSON.stringify({
-                    kind: 'BUTTON',
-                    url: formAction,
-                    linkUrl: formAction,
-                    text: bText,
-                    protectedStream: false,
-                    selector: stampTap(btn),
-                    tag: btn.tagName.toLowerCase(),
-                    pageUrl: location.href || '',
-                    pageTitle: document.title || ''
-                  }));
-                }
-              }
-            } catch(e) {}
-          }, true);
-        })();
-    """
-
-    /**
-     * Non-destructive Apple-grade CSS polish applied gently to every webpage:
-     * - Theme-matched accent-color for checkboxes, radios, range sliders, and progress bars
-     * - Soft translucent tap highlight & selection tint (replaces harsh Android default)
-     * - Smooth pill scrollbars & tactile button active feedback
-     * - Luminous focus-visible rings on inputs/textareas/selects without breaking site layouts
-     */
-    fun buildWebPolishJs(accentHex: String): String {
-        val safeHex = if (Regex("^#[0-9a-fA-F]{6}$").matches(accentHex)) accentHex else "#2563EB"
-        val r = safeHex.substring(1, 3).toInt(16)
-        val g = safeHex.substring(3, 5).toInt(16)
-        val b = safeHex.substring(5, 7).toInt(16)
-        val css = """
-            :root { accent-color: $safeHex; }
-            html { -webkit-text-size-adjust: 100%; -webkit-overflow-scrolling: touch; }
-            * { -webkit-tap-highlight-color: rgba($r,$g,$b,0.16); }
-            ::selection { background: rgba($r,$g,$b,0.24); color: inherit; }
-            input[type="checkbox"], input[type="radio"], input[type="range"], progress {
-              accent-color: $safeHex;
-            }
-            ::-webkit-scrollbar { width: 5px; height: 5px; }
-            ::-webkit-scrollbar-track { background: transparent; }
-            ::-webkit-scrollbar-thumb { background: rgba(120,120,128,0.32); border-radius: 99px; }
-            ::-webkit-scrollbar-thumb:hover { background: rgba(120,120,128,0.52); }
-        """.trimIndent().replace("\n", " ")
-        val quotedCss = JSONObject.quote(css)
+    fun buildBlobFetchJs(blobUrl: String, fileName: String, mimeType: String): String {
+        val uq = JSONObject.quote(blobUrl)
+        val nq = JSONObject.quote(fileName)
+        val mq = JSONObject.quote(mimeType)
         return """
             (function(){
               try {
-                var id = '__mobcob_apple_polish';
-                var el = document.getElementById(id);
-                if (!el) {
-                  el = document.createElement('style');
-                  el.id = id;
-                  (document.head || document.documentElement).appendChild(el);
-                }
-                el.textContent = $quotedCss;
-              } catch(e){}
-            })();
-        """.trimIndent()
-    }
-
-    /**
-     * Replaces clunky native Android WebView <select> dropdowns with Mobcob's frosted
-     * Apple-style picker sheet and notifies the floating Safari-style keyboard input bar.
-     */
-    const val WEB_UI_ENHANCE_BRIDGE_JS = """
-        (function(){
-          if (window.__mobcobUiEnhanced) return;
-          window.__mobcobUiEnhanced = true;
-
-          function isFieldArea(el){
-            if (!el || !el.tagName) return false;
-            var tag = el.tagName.toUpperCase();
-            if (tag === 'INPUT') return false;
-            if (tag === 'TEXTAREA') return !el.disabled && !el.readOnly;
-            if (el.isContentEditable) {
-              try {
-                var r = el.getBoundingClientRect();
-                return r.width > 120 && r.height >= 48;
-              } catch(e){ return false; }
-            }
-            return false;
-          }
-
-          function getFieldLabel(el){
-            try {
-              if (el.getAttribute && el.getAttribute('aria-label')) return el.getAttribute('aria-label').trim().slice(0, 48);
-              if (el.id) {
-                var lb = document.querySelector('label[for="' + el.id.replace(/"/g, '\\"') + '"]');
-                if (lb && lb.innerText) return lb.innerText.trim().slice(0, 48);
-              }
-              if (el.placeholder) return el.placeholder.trim().slice(0, 48);
-              if (el.name) return el.name.replace(/[_-]+/g, ' ').trim().slice(0, 48);
-            } catch(e){}
-            return '';
-          }
-
-          function notifyFocus(el){
-            if (!window.MobcobUiBridge || !window.MobcobUiBridge.onInputFocus) return;
-            window.__mobcobActiveInput = el;
-            window.MobcobUiBridge.onInputFocus(JSON.stringify({
-              focused: true,
-              inputType: (el.tagName && el.tagName.toUpperCase() === 'TEXTAREA') ? 'textarea' : 'editor',
-              fieldLabel: getFieldLabel(el),
-              hasPrev: false,
-              hasNext: false
-            }));
-          }
-
-          document.addEventListener('focusin', function(ev){
-            try {
-              var el = ev.target;
-              if (isFieldArea(el)) {
-                notifyFocus(el);
-              } else {
-                window.__mobcobActiveInput = null;
-                if (window.MobcobUiBridge && window.MobcobUiBridge.onInputFocus) {
-                  window.MobcobUiBridge.onInputFocus(JSON.stringify({ focused: false }));
-                }
-              }
-            } catch(e){}
-          }, true);
-
-          document.addEventListener('focusout', function(ev){
-            try {
-              setTimeout(function(){
-                var active = document.activeElement;
-                if (!isFieldArea(active)) {
-                  window.__mobcobActiveInput = null;
-                  if (window.MobcobUiBridge && window.MobcobUiBridge.onInputFocus) {
-                    window.MobcobUiBridge.onInputFocus(JSON.stringify({ focused: false }));
+                fetch($uq).then(function(r){ return r.blob(); }).then(function(b){
+                  var reader = new FileReader();
+                  reader.onloadend = function(){
+                    if (window.MobcobDownloadBridge && window.MobcobDownloadBridge.onBlobData) {
+                      window.MobcobDownloadBridge.onBlobData(String(reader.result || ''), $nq, b.type || $mq || '');
+                    }
+                  };
+                  reader.readAsDataURL(b);
+                }).catch(function(){
+                  if (window.MobcobDownloadBridge && window.MobcobDownloadBridge.onBlobData) {
+                    window.MobcobDownloadBridge.onBlobData('', $nq, $mq || '');
                   }
-                }
-              }, 120);
-            } catch(e){}
-          }, true);
-
-          function openSelectPicker(sel){
-            try {
-              var prev = document.querySelectorAll('[data-mobcob-select]');
-              for (var p = 0; p < prev.length; p++) prev[p].removeAttribute('data-mobcob-select');
-              var tok = String(Date.now()) + '_' + Math.floor(Math.random() * 1000);
-              sel.setAttribute('data-mobcob-select', tok);
-              var opts = [];
-              for (var i = 0; i < sel.options.length; i++) {
-                var o = sel.options[i];
-                var grp = (o.parentElement && o.parentElement.tagName === 'OPTGROUP') ? (o.parentElement.label || '') : '';
-                opts.push({
-                  index: i,
-                  label: (o.text || o.label || o.value || '').trim(),
-                  group: grp,
-                  selected: i === sel.selectedIndex,
-                  disabled: !!o.disabled
                 });
-              }
-              if (window.MobcobUiBridge && window.MobcobUiBridge.openSelect) {
-                window.MobcobUiBridge.openSelect(JSON.stringify({
-                  token: tok,
-                  title: getFieldLabel(sel) || 'Choose option',
-                  host: location.hostname || '',
-                  options: opts
-                }));
-              }
-            } catch(e){}
-          }
-
-          document.addEventListener('mousedown', function(ev){
-            try {
-              var t = ev.target;
-              if (!t || t.tagName !== 'SELECT') return;
-              if (t.disabled || t.multiple || (t.size && t.size > 1)) return;
-              if (t.options && t.options.length === 0) return;
-              if (window.MobcobUiBridge && window.MobcobUiBridge.openSelect) {
-                ev.preventDefault();
-                ev.stopPropagation();
-                openSelectPicker(t);
-              }
-            } catch(e){}
-          }, true);
-
-          document.addEventListener('click', function(ev){
-            try {
-              var t = ev.target;
-              if (!t || t.tagName !== 'SELECT') return;
-              if (t.disabled || t.multiple || (t.size && t.size > 1)) return;
-              if (t.options && t.options.length === 0) return;
-              if (window.MobcobUiBridge && window.MobcobUiBridge.openSelect) {
-                ev.preventDefault();
-                ev.stopPropagation();
-                t.blur();
-              }
-            } catch(e){}
-          }, true);
-
-          window.__mobcobInputAction = function(action, text){
-            try {
-              var active = document.activeElement;
-              if (!isFieldArea(active)) active = window.__mobcobActiveInput;
-              if (action === 'done') {
-                if (active && active.blur) active.blur();
-                window.__mobcobActiveInput = null;
-                return 'OK';
-              }
-              if (action === 'clear' && active) {
-                if (active.isContentEditable) {
-                  active.textContent = '';
-                } else {
-                  var setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
-                  if (setter && setter.set) setter.set.call(active, ''); else active.value = '';
+              } catch(e) {
+                if (window.MobcobDownloadBridge && window.MobcobDownloadBridge.onBlobData) {
+                  window.MobcobDownloadBridge.onBlobData('', $nq, $mq || '');
                 }
-                active.dispatchEvent(new Event('input', { bubbles: true }));
-                active.dispatchEvent(new Event('change', { bubbles: true }));
-                return 'OK';
               }
-              if (action === 'paste' && active) {
-                var val = String(text || '');
-                if (active.isContentEditable) {
-                  document.execCommand('insertText', false, val);
-                } else {
-                  var s = active.selectionStart != null ? active.selectionStart : (active.value || '').length;
-                  var e = active.selectionEnd != null ? active.selectionEnd : s;
-                  var cur = active.value || '';
-                  var next = cur.slice(0, s) + val + cur.slice(e);
-                  var ps = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value');
-                  if (ps && ps.set) ps.set.call(active, next); else active.value = next;
-                  try { active.setSelectionRange(s + val.length, s + val.length); } catch(err){}
-                }
-                active.dispatchEvent(new Event('input', { bubbles: true }));
-                return 'OK';
-              }
-            } catch(e){}
-            return 'ERR';
-          };
-        })();
-    """
-
-    fun buildSelectOptionJs(token: String, index: Int): String {
-        val tq = JSONObject.quote(token)
-        return """
-            (function(){
-              try {
-                var sel = document.querySelector('[data-mobcob-select=' + $tq + ']');
-                if (!sel) return 'MISSING';
-                sel.removeAttribute('data-mobcob-select');
-                if ($index >= 0 && $index < sel.options.length) {
-                  sel.selectedIndex = $index;
-                  sel.dispatchEvent(new Event('input', { bubbles: true }));
-                  sel.dispatchEvent(new Event('change', { bubbles: true }));
-                  return 'OK';
-                }
-                return 'RANGE';
-              } catch(e) { return 'ERR'; }
             })();
         """.trimIndent()
     }
 
-    fun buildClearSelectTokenJs(token: String): String {
-        val tq = JSONObject.quote(token)
-        return "try{var s=document.querySelector('[data-mobcob-select='+$tq+']');if(s)s.removeAttribute('data-mobcob-select');}catch(e){}"
-    }
-
-    fun buildInputActionJs(action: String, text: String = ""): String {
-        val aq = JSONObject.quote(action)
-        val tq = JSONObject.quote(text)
-        return "try{if(window.__mobcobInputAction)window.__mobcobInputAction($aq,$tq);}catch(e){}"
-    }
+    // Websites render with 100% native Chrome CSS, scrollbars, and form controls without browser overrides.
 
     const val DIAGNOSTICS_JS = """
         (function(){
@@ -719,7 +406,12 @@ object MobcobWebViewFactory {
           ];
           var items = specs.map(function(s){
             var ok = has(s[2]);
-            return { name: s[0], category: s[1], ok: ok, detail: ok ? 'Live in engine' : 'Unavailable / gated' };
+            var detail = ok ? 'Live in engine' : 'Unavailable / gated';
+            if (!ok && (s[0] === 'SharedArrayBuffer' || s[0] === 'Cross-Origin Isolated')) {
+              if (!window.isSecureContext) detail = 'Needs HTTPS secure context';
+              else if (!window.crossOriginIsolated) detail = 'Needs site COOP + COEP headers';
+            }
+            return { name: s[0], category: s[1], ok: ok, detail: detail };
           });
           function catOf(n){
             if (/^(HTML|DOM|Document|Element|Node|Shadow|CustomElement|CharacterData|Text|Comment|Range|Selection|TreeWalker|XPath|CSS|StyleSheet)/.test(n)) return 'DOM & HTML';
@@ -791,33 +483,6 @@ object MobcobWebViewFactory {
         })();
     """
 
-    private const val PRECONNECT_HINTS_JS = """
-        (function(){
-          try {
-            if (window.__mobcobPreconnected) return;
-            window.__mobcobPreconnected = true;
-            var head = document.head || document.documentElement;
-            if (!head) return;
-            var anchors = document.querySelectorAll('a[href^="https://"]');
-            var seen = {};
-            var added = 0;
-            for (var i = 0; i < anchors.length && added < 4; i++) {
-              try {
-                var origin = new URL(anchors[i].href).origin;
-                if (origin && origin !== location.origin && !seen[origin]) {
-                  seen[origin] = true;
-                  var link = document.createElement('link');
-                  link.rel = 'dns-prefetch';
-                  link.href = origin;
-                  head.appendChild(link);
-                  added++;
-                }
-              } catch(e){}
-            }
-          } catch(e){}
-        })();
-    """
-
     const val EXTRACT_PYTHON_SCRIPTS_JS = """
         (function(){
           var nodes = document.querySelectorAll('script[type="text/python"], script[type="application/python"]');
@@ -827,99 +492,6 @@ object MobcobWebViewFactory {
             if (code.trim().length > 0) out.push(code.trim());
           }
           return out.join('\n\n# --- Next Script ---\n\n');
-        })();
-    """
-
-    // Non-destructive #000000 OLED dark mode: only flips opaque light backgrounds & dark text;
-    // preserves 100% of images, videos, CSS background-images, sprites, thumbnails, SVGs, toggles & brand colors.
-    const val OLED_DARK_APPLY_JS = """
-        (function(){
-          try {
-            window.__mobcobOledOn = true;
-            var sid = '__mobcob_oled_base';
-            if (!document.getElementById(sid)) {
-              var s = document.createElement('style');
-              s.id = sid;
-              s.textContent = 'html { color-scheme: dark !important; background-color: #000000 !important; } body { background-color: #000000; color: #F1F5F9; } img, video, canvas, picture, svg { filter: none !important; }';
-              (document.head || document.documentElement).appendChild(s);
-            }
-            var SKIP = { IMG:1, VIDEO:1, AUDIO:1, CANVAS:1, SVG:1, PICTURE:1, SOURCE:1, TRACK:1, IFRAME:1, EMBED:1, OBJECT:1, SCRIPT:1, STYLE:1, LINK:1, META:1, PATH:1, CIRCLE:1, RECT:1, LINE:1, POLYGON:1 };
-            function parseRgba(c){
-              if (!c || c === 'transparent') return null;
-              var m = c.match(/rgba?\((\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\/\s]+([\d.]+))?/);
-              if (!m) return null;
-              return { r:+m[1], g:+m[2], b:+m[3], a: m[4]!==undefined ? +m[4] : 1 };
-            }
-            function lum(p){ return (0.2126*p.r + 0.7152*p.g + 0.0722*p.b) / 255; }
-            function sat(p){ var mx=Math.max(p.r,p.g,p.b), mn=Math.min(p.r,p.g,p.b); return mx===0 ? 0 : (mx-mn)/mx; }
-            function paintEl(el){
-              if (!el || el.nodeType !== 1 || SKIP[el.tagName]) return;
-              if (el.getAttribute('role') === 'img' || el.getAttribute('role') === 'switch') return;
-              if (el.dataset.mobcobOled) return;
-              var cs = getComputedStyle(el);
-              var bgImg = cs.backgroundImage;
-              var hasBgMedia = bgImg && bgImg !== 'none';
-              var bg = parseRgba(cs.backgroundColor);
-              var fg = parseRgba(cs.color);
-              var tag = el.tagName;
-              var isForm = (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT');
-              if (bg && bg.a >= 0.45 && lum(bg) > 0.65 && sat(bg) < 0.25 && !hasBgMedia) {
-                el.dataset.mobcobOledBg = el.style.backgroundColor || '';
-                el.style.setProperty('background-color', isForm ? '#111318' : (tag === 'BUTTON' ? '#16181F' : '#000000'), 'important');
-                if (parseFloat(cs.borderTopWidth) > 0) {
-                  el.dataset.mobcobOledBd = el.style.borderColor || '';
-                  el.style.setProperty('border-color', '#1F2937', 'important');
-                }
-                el.dataset.mobcobOled = '1';
-              }
-              if (fg && fg.a >= 0.35 && lum(fg) < 0.36 && sat(fg) < 0.35) {
-                // Keep dark text if parent element still has a light colored button/badge/media bg
-                var p = el;
-                var onLightPill = false;
-                if (hasBgMedia) onLightPill = true;
-                else if (bg && bg.a >= 0.65 && lum(bg) > 0.55 && sat(bg) >= 0.25) onLightPill = true;
-                if (!onLightPill) {
-                  el.dataset.mobcobOledFg = el.style.color || '';
-                  el.style.setProperty('color', '#F1F5F9', 'important');
-                  el.dataset.mobcobOled = '1';
-                }
-              }
-            }
-            function sweep(){
-              if (!window.__mobcobOledOn) return;
-              var all = document.querySelectorAll('body, main, article, section, header, footer, nav, aside, div, form, table, tr, td, th, ul, ol, li, dialog, h1, h2, h3, h4, h5, h6, p, span, a, label, button, input, textarea, select');
-              var max = Math.min(all.length, 1400);
-              for (var i = 0; i < max; i++) paintEl(all[i]);
-            }
-            sweep();
-            if (!window.__mobcobOledObs && window.MutationObserver) {
-              var timer = null;
-              window.__mobcobOledObs = new MutationObserver(function(){
-                if (!window.__mobcobOledOn || timer) return;
-                timer = setTimeout(function(){ timer = null; sweep(); }, 320);
-              });
-              window.__mobcobOledObs.observe(document.documentElement, { childList: true, subtree: true });
-            }
-          } catch(e){}
-        })();
-    """
-
-    const val OLED_DARK_REMOVE_JS = """
-        (function(){
-          try {
-            window.__mobcobOledOn = false;
-            var el = document.getElementById('__mobcob_oled_base');
-            if (el) el.remove();
-            if (window.__mobcobOledObs) { window.__mobcobOledObs.disconnect(); window.__mobcobOledObs = null; }
-            var nodes = document.querySelectorAll('[data-mobcob-oled]');
-            for (var i = 0; i < nodes.length; i++) {
-              var n = nodes[i];
-              if ('mobcobOledBg' in n.dataset) { if (n.dataset.mobcobOledBg) n.style.backgroundColor = n.dataset.mobcobOledBg; else n.style.removeProperty('background-color'); delete n.dataset.mobcobOledBg; }
-              if ('mobcobOledFg' in n.dataset) { if (n.dataset.mobcobOledFg) n.style.color = n.dataset.mobcobOledFg; else n.style.removeProperty('color'); delete n.dataset.mobcobOledFg; }
-              if ('mobcobOledBd' in n.dataset) { if (n.dataset.mobcobOledBd) n.style.borderColor = n.dataset.mobcobOledBd; else n.style.removeProperty('border-color'); delete n.dataset.mobcobOledBd; }
-              delete n.dataset.mobcobOled;
-            }
-          } catch(e){}
         })();
     """
 
@@ -1039,84 +611,6 @@ object MobcobWebViewFactory {
         })();
     """.trimIndent()
 
-    const val DETECT_ACTIVE_MEDIA_JS = """
-        (function(){
-          try {
-            var list = Array.prototype.slice.call(document.querySelectorAll('audio, video'));
-            if (!list.length) return JSON.stringify({ hasMedia: false });
-            var active = null;
-            for (var i = 0; i < list.length; i++) {
-              var m = list[i];
-              if (!m.paused && !m.ended) { active = m; break; }
-            }
-            if (!active) {
-              for (var j = 0; j < list.length; j++) {
-                var c = list[j];
-                if ((c.currentSrc || c.src || c.readyState >= 1) && (isNaN(c.duration) || c.duration >= 5 || c.tagName === 'AUDIO')) {
-                  active = c;
-                  break;
-                }
-              }
-            }
-            if (!active) return JSON.stringify({ hasMedia: false });
-            var meta = (navigator.mediaSession && navigator.mediaSession.metadata) ? navigator.mediaSession.metadata : null;
-            var title = (meta && meta.title) ? meta.title : (active.getAttribute('title') || active.getAttribute('aria-label') || document.title || '');
-            var artist = (meta && meta.artist) ? meta.artist : (location.hostname || '').replace(/^www\./, '');
-            var dur = (typeof active.duration === 'number' && isFinite(active.duration)) ? active.duration : 0;
-            var cur = (typeof active.currentTime === 'number' && isFinite(active.currentTime)) ? active.currentTime : 0;
-            return JSON.stringify({
-              hasMedia: true,
-              isPlaying: !active.paused && !active.ended,
-              isMuted: !!active.muted,
-              isVideo: active.tagName === 'VIDEO',
-              title: String(title || '').trim().slice(0, 90),
-              artist: String(artist || '').trim().slice(0, 60),
-              currentTimeSec: cur,
-              durationSec: dur,
-              playbackRate: active.playbackRate || 1.0
-            });
-          } catch(e) {
-            return JSON.stringify({ hasMedia: false });
-          }
-        })();
-    """
-
-    fun buildMediaControlJs(action: String, value: Float = 0f): String = """
-        (function(){
-          try {
-            var list = Array.prototype.slice.call(document.querySelectorAll('audio, video'));
-            if (!list.length) return 'NO_MEDIA';
-            var active = null;
-            for (var i = 0; i < list.length; i++) {
-              if (!list[i].paused && !list[i].ended) { active = list[i]; break; }
-            }
-            if (!active) {
-              active = window.__mobcobLastMedia && document.contains(window.__mobcobLastMedia) ? window.__mobcobLastMedia : list[0];
-            }
-            window.__mobcobLastMedia = active;
-            if ('$action' === 'togglePlay') {
-              if (active.paused) { var pr = active.play(); if (pr && pr.catch) pr.catch(function(){}); return 'PLAYING'; }
-              else { active.pause(); return 'PAUSED'; }
-            }
-            if ('$action' === 'seekBy') {
-              var maxD = (typeof active.duration === 'number' && isFinite(active.duration)) ? active.duration : 999999;
-              active.currentTime = Math.max(0, Math.min(maxD, (active.currentTime || 0) + ($value)));
-              return 'SEEKED';
-            }
-            if ('$action' === 'toggleMute') {
-              var targetMute = !active.muted;
-              for (var k = 0; k < list.length; k++) list[k].muted = targetMute;
-              return targetMute ? 'MUTED' : 'UNMUTED';
-            }
-            if ('$action' === 'setRate') {
-              active.playbackRate = $value;
-              return 'RATE';
-            }
-            return 'OK';
-          } catch(e) { return 'ERR'; }
-        })();
-    """.trimIndent()
-
     fun buildSetPageMuteJs(muted: Boolean): String = """
         (function(){
           try {
@@ -1135,6 +629,7 @@ object MobcobWebViewFactory {
 
     interface WebCallbacks {
         fun onPageStarted(tabId: String, url: String)
+        fun onPageCommitVisible(tabId: String, url: String) {}
         fun onPageFinished(tabId: String, url: String, title: String, canBack: Boolean, canForward: Boolean)
         fun onProgressChanged(tabId: String, progress: Int)
         fun onTitleChanged(tabId: String, title: String)
@@ -1146,22 +641,22 @@ object MobcobWebViewFactory {
         fun onContextLongPress(target: ContextPanelTarget)
         fun onShowCustomView(view: View, callback: WebChromeClient.CustomViewCallback)
         fun onHideCustomView()
-        fun onFileChooser(callback: ValueCallback<Array<Uri>>, acceptTypes: Array<String>)
+        fun onFileChooser(callback: ValueCallback<Array<Uri>>, request: FileChooserRequest)
         fun onDownload(url: String, userAgent: String, contentDisposition: String, mimeType: String, contentLength: Long)
+        fun onBlobDownloadData(dataUrl: String, fileName: String, mimeType: String) {}
         fun onGeolocationRequest(origin: String, callback: GeolocationPermissions.Callback)
+        fun onGeolocationPermissionsHidePrompt() {}
         fun onMediaPermissionRequest(request: PermissionRequest)
+        fun onPermissionRequestCanceled(request: PermissionRequest) {}
         fun onRendererCrash(tabId: String)
         fun onConsoleMessage(tabId: String, level: String, message: String, source: String, lineNumber: Int) {}
         fun getTabOverrides(tabId: String): Triple<Boolean?, Boolean?, Boolean?> // js, cookies, adblock
         fun isHttpOnceAllowed(url: String): Boolean
-        fun consumeLinkPanelBypass(url: String): Boolean = false
         fun onJsAlert(tabId: String, url: String, message: String, result: JsResult): Boolean = false
         fun onJsConfirm(tabId: String, url: String, message: String, result: JsResult): Boolean = false
         fun onJsPrompt(tabId: String, url: String, message: String, defaultValue: String, result: JsPromptResult): Boolean = false
         fun onJsBeforeUnload(tabId: String, url: String, message: String, result: JsResult): Boolean = false
-        fun onSelectPickerRequested(tabId: String, json: String) {}
-        fun onInputFocusChanged(tabId: String, json: String) {}
-        fun getWebAccentHex(): String = "#2563EB"
+        fun consumeCacheBypass(tabId: String): Boolean = false
     }
 
     fun isNetworkOnline(context: Context): Boolean {
@@ -1228,7 +723,7 @@ object MobcobWebViewFactory {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             ws.safeBrowsingEnabled = true
         }
-        val allowAlgoDark = settings.algorithmDarkening && !settings.oledDarkMode
+        val allowAlgoDark = settings.algorithmDarkening
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             ws.isAlgorithmicDarkeningAllowed = allowAlgoDark
         }
@@ -1240,8 +735,8 @@ object MobcobWebViewFactory {
                 WebSettings.FORCE_DARK_OFF
             }
         }
-        // Keep a neutral white canvas when dark modes are off so logos/transparency never turn black or blue
-        if (settings.oledDarkMode || allowAlgoDark) {
+        // Keep a neutral white canvas when algorithmic darkening is off so logos/transparency never turn black
+        if (allowAlgoDark) {
             webView.setBackgroundColor(android.graphics.Color.BLACK)
         } else {
             webView.setBackgroundColor(android.graphics.Color.WHITE)
@@ -1258,10 +753,6 @@ object MobcobWebViewFactory {
             webView.setLayerType(android.view.View.LAYER_TYPE_NONE, null)
         }
 
-        if (ws.javaScriptEnabled && webView.url?.startsWith("http") == true) {
-            webView.evaluateJavascript("window.__mobcobLinkPanelEnabled = ${settings.linkClickPanelEnabled};", null)
-        }
-
         val offline = !isNetworkOnline(context) || settings.offlineFirstMode
         ws.cacheMode = when {
             isPrivate -> WebSettings.LOAD_NO_CACHE
@@ -1269,7 +760,7 @@ object MobcobWebViewFactory {
             else -> WebSettings.LOAD_DEFAULT
         }
 
-        ws.userAgentString = if (isDesktop) DESKTOP_USER_AGENT else buildChromeMobileUserAgent(context)
+        ws.userAgentString = if (isDesktop) buildChromeDesktopUserAgent(context) else buildChromeMobileUserAgent(context)
 
         // First-party session cookies enabled by default for site compatibility; third-party stays blocked
         val effectiveCookies = siteCookiesAllowed ?: settings.acceptCookies
@@ -1313,39 +804,19 @@ object MobcobWebViewFactory {
         webView.addJavascriptInterface(
             object {
                 @android.webkit.JavascriptInterface
-                fun onElementTap(json: String) {
+                fun onBlobData(dataUrl: String, fileName: String, mimeType: String) {
                     webView.post {
-                        if (!settingsProvider().linkClickPanelEnabled) return@post
-                        parseHitTestJson(json)?.let(callbacks::onContextLongPress)
+                        callbacks.onBlobDownloadData(dataUrl, fileName, mimeType)
                     }
                 }
             },
-            "MobcobLinkBridge"
-        )
-
-        webView.addJavascriptInterface(
-            object {
-                @android.webkit.JavascriptInterface
-                fun openSelect(json: String) {
-                    webView.post {
-                        callbacks.onSelectPickerRequested(tabId, json)
-                    }
-                }
-
-                @android.webkit.JavascriptInterface
-                fun onInputFocus(json: String) {
-                    webView.post {
-                        callbacks.onInputFocusChanged(tabId, json)
-                    }
-                }
-            },
-            "MobcobUiBridge"
+            "MobcobDownloadBridge"
         )
 
         var lastTouchX = 0f
         var lastTouchY = 0f
         webView.setOnTouchListener { _, event ->
-            if (event.action == MotionEvent.ACTION_DOWN) {
+            if (event.actionMasked == MotionEvent.ACTION_DOWN || event.actionMasked == MotionEvent.ACTION_MOVE) {
                 lastTouchX = event.x
                 lastTouchY = event.y
             }
@@ -1354,35 +825,58 @@ object MobcobWebViewFactory {
 
         webView.setOnLongClickListener { view ->
             val wv = view as? WebView ?: return@setOnLongClickListener false
-            val density = view.resources.displayMetrics.density.coerceAtLeast(1f)
-            val xCss = lastTouchX / density
-            val yCss = lastTouchY / density
             val hit = wv.hitTestResult
+            val hitType = hit.type
+            val isImageHit = hitType == WebView.HitTestResult.IMAGE_TYPE ||
+                hitType == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+            val isLinkOrImage = isImageHit || hitType == WebView.HitTestResult.SRC_ANCHOR_TYPE
 
-            if (wv.settings.javaScriptEnabled) {
-                wv.evaluateJavascript(buildHitTestJs(xCss, yCss)) { raw ->
-                    val parsed = parseHitTestJson(raw)
-                    if (parsed != null) {
-                        wv.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                        callbacks.onContextLongPress(parsed)
-                    } else {
-                        fallbackHitTest(hit)?.let {
+            // Never swallow plain text selection, text inputs (<input>/<textarea>),
+            // or site-specific long-press handlers (e.g. video 2x hold, custom context menus)
+            if (!isLinkOrImage) {
+                return@setOnLongClickListener false
+            }
+
+            val viewW = wv.width.coerceAtLeast(1).toFloat()
+            val viewH = wv.height.coerceAtLeast(1).toFloat()
+            val normX = (lastTouchX / viewW).coerceIn(0f, 1f)
+            val normY = (lastTouchY / viewH).coerceIn(0f, 1f)
+            val pageUrlSnap = wv.url.orEmpty()
+            val pageTitleSnap = wv.title.orEmpty()
+
+            fun dispatchWithJsOrFallback(nativeImgSrc: String, nativeLinkHref: String) {
+                if (wv.settings.javaScriptEnabled) {
+                    wv.evaluateJavascript(
+                        buildHitTestJs(normX, normY, isImageHit, nativeImgSrc, nativeLinkHref)
+                    ) { raw ->
+                        val parsed = parseHitTestJson(raw, pageUrlSnap)
+                            ?: fallbackHitTest(hit, nativeImgSrc, nativeLinkHref, pageUrlSnap, pageTitleSnap)
+                        if (parsed != null) {
                             wv.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                            callbacks.onContextLongPress(it)
+                            callbacks.onContextLongPress(parsed)
                         }
                     }
-                }
-                true
-            } else {
-                val target = fallbackHitTest(hit)
-                if (target != null) {
-                    wv.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
-                    callbacks.onContextLongPress(target)
-                    true
                 } else {
-                    false
+                    val target = fallbackHitTest(hit, nativeImgSrc, nativeLinkHref, pageUrlSnap, pageTitleSnap)
+                    if (target != null) {
+                        wv.performHapticFeedback(HapticFeedbackConstants.LONG_PRESS)
+                        callbacks.onContextLongPress(target)
+                    }
                 }
             }
+
+            // Query Chromium's native focused node data so SRC_IMAGE_ANCHOR_TYPE (e.g. Wikipedia linked images)
+            // always receives the exact image CDN `src` AND the wrapping anchor `url` cleanly.
+            val hrefHandler = android.os.Handler(android.os.Looper.getMainLooper()) { msg ->
+                val data = msg.data
+                val nImg = normalizeWebUrl(data?.getString("src"), pageUrlSnap)
+                val nLink = normalizeWebUrl(data?.getString("url"), pageUrlSnap)
+                dispatchWithJsOrFallback(nImg, nLink)
+                true
+            }
+            val msg = hrefHandler.obtainMessage()
+            wv.requestFocusNodeHref(msg)
+            true
         }
 
         webView.setDownloadListener { url, userAgent, contentDisposition, mimeType, contentLength ->
@@ -1392,14 +886,12 @@ object MobcobWebViewFactory {
         webView.webViewClient = object : WebViewClient() {
 
             private val attemptedHttpsUpgrades = mutableSetOf<String>()
-            @Volatile private var lastMainFrameHost: String = ""
 
             override fun shouldInterceptRequest(
                 view: WebView?,
                 request: WebResourceRequest?
             ): WebResourceResponse? {
                 if (request == null || request.isForMainFrame) {
-                    request?.url?.host?.let { lastMainFrameHost = it }
                     return null
                 }
                 val cfg = settingsProvider()
@@ -1408,10 +900,7 @@ object MobcobWebViewFactory {
                 val path = reqUrl.path.orEmpty()
                 val (_, _, adBlockOverride) = callbacks.getTabOverrides(tabId)
                 val blockAds = adBlockOverride ?: cfg.adBlockerEnabled
-                val shouldBlockAd = AdBlocker.shouldBlock(host, path, blockAds, cfg.trackerShield)
-                val shouldBlock3pJs = cfg.blockThirdPartyScripts &&
-                    AdBlocker.isThirdPartyScriptBlocked(lastMainFrameHost, host, path)
-                if (shouldBlockAd || shouldBlock3pJs) {
+                if (AdBlocker.shouldBlock(host, path, blockAds, cfg.trackerShield)) {
                     callbacks.onTrackerBlocked(tabId)
                     val mime = AdBlocker.blockedResponseMime(path)
                     val body = when (mime) {
@@ -1424,7 +913,10 @@ object MobcobWebViewFactory {
                         "utf-8",
                         200,
                         "OK",
-                        mapOf("Access-Control-Allow-Origin" to "*"),
+                        mapOf(
+                            "Access-Control-Allow-Origin" to "*",
+                            "Cross-Origin-Resource-Policy" to "cross-origin"
+                        ),
                         ByteArrayInputStream(body)
                     )
                 }
@@ -1438,38 +930,34 @@ object MobcobWebViewFactory {
                 val req = request ?: return false
                 val uri = req.url ?: return false
                 val urlStr = uri.toString()
-                if (!UrlHelper.isSafeWebScheme(uri)) {
-                    // Prevent automatic app-link hijacks (e.g. YouTube app prompts) unless user tapped a main-frame link
-                    if (!req.isForMainFrame || !req.hasGesture()) {
-                        return true
-                    }
-                    return runCatching {
-                        val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        context.startActivity(intent)
-                        true
-                    }.getOrDefault(true)
-                }
-
-                // Intercept user link taps to show the compact Chrome Action Panel (unless bypassed)
                 val cfg = settingsProvider()
                 val scheme = uri.scheme?.lowercase().orEmpty()
-                if (req.isForMainFrame &&
-                    req.hasGesture() &&
-                    cfg.linkClickPanelEnabled &&
-                    (scheme == "http" || scheme == "https") &&
-                    !callbacks.consumeLinkPanelBypass(urlStr)
-                ) {
-                    callbacks.onContextLongPress(
-                        ContextPanelTarget(
-                            kind = ContextTargetKind.LINK,
-                            url = urlStr,
-                            pageLinkUrl = urlStr,
-                            pageUrl = view?.url.orEmpty(),
-                            pageTitle = view?.title.orEmpty()
-                        )
+
+                if (!UrlHelper.isSafeWebScheme(uri)) {
+                    // Launch external app URIs (intent://, tel:, mailto:, upi:, whatsapp:, market:, etc.)
+                    if (!req.isForMainFrame) return true
+                    return ExternalAppRouter.tryLaunchExternalUri(
+                        context = context,
+                        uri = uri,
+                        allowHttpAppLink = false,
+                        currentPageUrl = view?.url,
+                        loadFallbackInWebView = { fallbackUrl -> view?.loadUrl(fallbackUrl) }
                     )
+                }
+
+                // Hand off supported cross-host http(s):// links/redirects to installed native apps
+                if (req.isForMainFrame &&
+                    (req.hasGesture() || req.isRedirect) &&
+                    cfg.openLinksInApps &&
+                    (scheme == "http" || scheme == "https") &&
+                    ExternalAppRouter.tryLaunchExternalUri(
+                        context = context,
+                        uri = uri,
+                        allowHttpAppLink = true,
+                        currentPageUrl = view?.url,
+                        loadFallbackInWebView = { fallbackUrl -> view?.loadUrl(fallbackUrl) }
+                    )
+                ) {
                     return true
                 }
 
@@ -1495,7 +983,7 @@ object MobcobWebViewFactory {
 
             override fun onPageStarted(view: WebView?, url: String?, favicon: Bitmap?) {
                 super.onPageStarted(view, url, favicon)
-                if (!url.isNullOrBlank()) {
+                if (!url.isNullOrBlank() && !url.startsWith("chrome-error://", ignoreCase = true)) {
                     callbacks.onPageStarted(tabId, url)
                     callbacks.onNavStateChanged(tabId, view?.canGoBack() == true, view?.canGoForward() == true)
                 }
@@ -1504,15 +992,17 @@ object MobcobWebViewFactory {
             override fun onPageCommitVisible(view: WebView?, url: String?) {
                 super.onPageCommitVisible(view, url)
                 val finalUrl = url.orEmpty()
-                if (view?.settings?.javaScriptEnabled == true && finalUrl.startsWith("http")) {
-                    view.evaluateJavascript(buildWebPolishJs(callbacks.getWebAccentHex()), null)
-                    view.evaluateJavascript(WEB_UI_ENHANCE_BRIDGE_JS, null)
+                if (finalUrl.isNotBlank() && !finalUrl.startsWith("chrome-error://", ignoreCase = true)) {
+                    callbacks.onPageCommitVisible(tabId, finalUrl)
                 }
             }
 
             override fun onPageFinished(view: WebView?, url: String?) {
                 super.onPageFinished(view, url)
                 val finalUrl = url.orEmpty()
+                if (finalUrl.startsWith("chrome-error://", ignoreCase = true)) {
+                    return
+                }
                 val title = view?.title?.takeIf { it.isNotBlank() } ?: UrlHelper.displayHost(finalUrl)
                 callbacks.onPageFinished(
                     tabId = tabId,
@@ -1522,37 +1012,20 @@ object MobcobWebViewFactory {
                     canForward = view?.canGoForward() == true
                 )
                 val cfg = settingsProvider()
-                val (jsOvNow, _, adOvNow) = callbacks.getTabOverrides(tabId)
-                val jsActive = view?.settings?.javaScriptEnabled == true
-                if (jsActive && !finalUrl.startsWith("file://")) {
-                    if (!isDesktop) {
-                        view?.evaluateJavascript(ENSURE_VIEWPORT_JS, null)
+                if (callbacks.consumeCacheBypass(tabId) && view != null) {
+                    val offline = !isNetworkOnline(context) || cfg.offlineFirstMode
+                    view.settings.cacheMode = when {
+                        isPrivate -> WebSettings.LOAD_NO_CACHE
+                        offline -> WebSettings.LOAD_CACHE_ELSE_NETWORK
+                        else -> WebSettings.LOAD_DEFAULT
                     }
-                    if (cfg.smartViewportLoading) {
-                        view?.evaluateJavascript(SMART_VIEWPORT_JS, null)
-                    }
-                    if (cfg.dnsPreconnect) {
-                        view?.evaluateJavascript(PRECONNECT_HINTS_JS, null)
-                    }
-                    if (adOvNow ?: cfg.adBlockerEnabled) {
-                        view?.evaluateJavascript(AdBlocker.COSMETIC_HIDE_JS, null)
-                    }
-                    if (cfg.oledDarkMode) {
-                        view?.evaluateJavascript(OLED_DARK_APPLY_JS, null)
-                    } else {
-                        view?.evaluateJavascript(OLED_DARK_REMOVE_JS, null)
-                    }
-                    view?.evaluateJavascript(buildWebPolishJs(callbacks.getWebAccentHex()), null)
-                    view?.evaluateJavascript(WEB_UI_ENHANCE_BRIDGE_JS, null)
-                    view?.evaluateJavascript(
-                        "window.__mobcobLinkPanelEnabled = ${cfg.linkClickPanelEnabled};",
-                        null
-                    )
-                    if (cfg.linkClickPanelEnabled) {
-                        view?.evaluateJavascript(ELEMENT_TAP_BRIDGE_JS, null)
-                    }
+                    view.setInitialScale(0)
                 }
-                if (jsOvNow == null && !jsActive) Unit
+                val (_, _, adOvNow) = callbacks.getTabOverrides(tabId)
+                val jsActive = view?.settings?.javaScriptEnabled == true
+                if (jsActive && !finalUrl.startsWith("file://") && (adOvNow ?: cfg.adBlockerEnabled)) {
+                    view?.evaluateJavascript(AdBlocker.COSMETIC_HIDE_JS, null)
+                }
             }
 
             override fun onReceivedHttpError(
@@ -1667,7 +1140,9 @@ object MobcobWebViewFactory {
 
             override fun onReceivedTitle(view: WebView?, title: String?) {
                 super.onReceivedTitle(view, title)
-                if (!title.isNullOrBlank()) {
+                val currentUrl = view?.url.orEmpty()
+                if (currentUrl.startsWith("chrome-error://", ignoreCase = true)) return
+                if (!title.isNullOrBlank() && !title.equals("Webpage not available", ignoreCase = true)) {
                     callbacks.onTitleChanged(tabId, title)
                 }
             }
@@ -1776,9 +1251,22 @@ object MobcobWebViewFactory {
                 fileChooserParams: FileChooserParams?
             ): Boolean {
                 if (filePathCallback == null) return false
-                val accept = fileChooserParams?.acceptTypes?.filter { it.isNotBlank() }?.toTypedArray()
+                val accept = fileChooserParams?.acceptTypes
+                    ?.flatMap { it.split(',') }
+                    ?.map { it.trim() }
+                    ?.filter { it.isNotBlank() }
+                    ?.toTypedArray()
                     ?: arrayOf("*/*")
-                callbacks.onFileChooser(filePathCallback, accept)
+                val allowMultiple = fileChooserParams?.mode == FileChooserParams.MODE_OPEN_MULTIPLE
+                val captureEnabled = fileChooserParams?.isCaptureEnabled == true
+                callbacks.onFileChooser(
+                    filePathCallback,
+                    FileChooserRequest(
+                        acceptTypes = if (accept.isEmpty()) arrayOf("*/*") else accept,
+                        allowMultiple = allowMultiple,
+                        captureEnabled = captureEnabled
+                    )
+                )
                 return true
             }
 
@@ -1791,9 +1279,19 @@ object MobcobWebViewFactory {
                 }
             }
 
+            override fun onGeolocationPermissionsHidePrompt() {
+                callbacks.onGeolocationPermissionsHidePrompt()
+            }
+
             override fun onPermissionRequest(request: PermissionRequest?) {
                 if (request != null) {
                     callbacks.onMediaPermissionRequest(request)
+                }
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                if (request != null) {
+                    callbacks.onPermissionRequestCanceled(request)
                 }
             }
         }
@@ -1801,24 +1299,64 @@ object MobcobWebViewFactory {
         return webView
     }
 
-    private fun fallbackHitTest(hit: WebView.HitTestResult): ContextPanelTarget? {
-        val extra = hit.extra ?: return null
+    private fun fallbackHitTest(
+        hit: WebView.HitTestResult,
+        nativeImgSrc: String,
+        nativeLinkHref: String,
+        pageUrl: String,
+        pageTitle: String
+    ): ContextPanelTarget? {
+        val extra = normalizeWebUrl(hit.extra, pageUrl)
         return when (hit.type) {
-            WebView.HitTestResult.IMAGE_TYPE,
-            WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> ContextPanelTarget(
-                kind = ContextTargetKind.IMAGE,
-                url = extra
-            )
-            WebView.HitTestResult.SRC_ANCHOR_TYPE -> ContextPanelTarget(
-                kind = ContextTargetKind.LINK,
-                url = extra,
-                pageLinkUrl = extra
-            )
+            WebView.HitTestResult.IMAGE_TYPE -> {
+                val imgUrl = nativeImgSrc.ifBlank { extra }
+                if (imgUrl.isBlank()) null
+                else ContextPanelTarget(
+                    kind = ContextTargetKind.IMAGE,
+                    url = imgUrl,
+                    pageLinkUrl = nativeLinkHref,
+                    pageUrl = pageUrl,
+                    pageTitle = pageTitle
+                )
+            }
+            WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
+                val linkUrl = nativeLinkHref.ifBlank { extra }
+                if (nativeImgSrc.isNotBlank()) {
+                    ContextPanelTarget(
+                        kind = ContextTargetKind.IMAGE,
+                        url = nativeImgSrc,
+                        pageLinkUrl = linkUrl,
+                        pageUrl = pageUrl,
+                        pageTitle = pageTitle
+                    )
+                } else if (linkUrl.isNotBlank()) {
+                    ContextPanelTarget(
+                        kind = ContextTargetKind.LINK,
+                        url = linkUrl,
+                        pageLinkUrl = linkUrl,
+                        pageUrl = pageUrl,
+                        pageTitle = pageTitle
+                    )
+                } else {
+                    null
+                }
+            }
+            WebView.HitTestResult.SRC_ANCHOR_TYPE -> {
+                val linkUrl = nativeLinkHref.ifBlank { extra }
+                if (linkUrl.isBlank()) null
+                else ContextPanelTarget(
+                    kind = ContextTargetKind.LINK,
+                    url = linkUrl,
+                    pageLinkUrl = linkUrl,
+                    pageUrl = pageUrl,
+                    pageTitle = pageTitle
+                )
+            }
             else -> null
         }
     }
 
-    private fun parseHitTestJson(raw: String?): ContextPanelTarget? {
+    private fun parseHitTestJson(raw: String?, fallbackPageUrl: String): ContextPanelTarget? {
         if (raw.isNullOrBlank() || raw == "null") return null
         return runCatching {
             val unwrapped = if (raw.startsWith("\"") && raw.endsWith("\"")) {
@@ -1826,12 +1364,10 @@ object MobcobWebViewFactory {
             } else raw
             val obj = JSONObject(unwrapped)
             val kindStr = obj.optString("kind")
-            val pageUrl = obj.optString("pageUrl")
-            val rawUrl = obj.optString("url")
-            val url = rawUrl.ifBlank { if (kindStr == "BUTTON") pageUrl else "" }
+            val pageUrl = obj.optString("pageUrl").ifBlank { fallbackPageUrl }
+            val url = normalizeWebUrl(obj.optString("url"), pageUrl)
             if (kindStr.isBlank() || url.isBlank()) return@runCatching null
             val kind = when (kindStr) {
-                "BUTTON" -> ContextTargetKind.BUTTON
                 "VIDEO" -> ContextTargetKind.VIDEO
                 "AUDIO" -> ContextTargetKind.AUDIO
                 "IMAGE" -> ContextTargetKind.IMAGE
@@ -1840,12 +1376,12 @@ object MobcobWebViewFactory {
             ContextPanelTarget(
                 kind = kind,
                 url = url,
-                pageLinkUrl = obj.optString("linkUrl"),
+                pageLinkUrl = normalizeWebUrl(obj.optString("linkUrl"), pageUrl),
                 linkText = obj.optString("text"),
                 isProtectedStream = obj.optBoolean("protectedStream", false),
                 cssSelector = obj.optString("selector"),
                 elementTag = obj.optString("tag"),
-                pageUrl = obj.optString("pageUrl"),
+                pageUrl = pageUrl,
                 pageTitle = obj.optString("pageTitle")
             )
         }.getOrNull()

@@ -1,11 +1,15 @@
 package com.example.ui.components
 
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.spring
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.detectHorizontalDragGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.awaitHorizontalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.awaitVerticalTouchSlopOrCancellation
+import androidx.compose.foundation.gestures.horizontalDrag
+import androidx.compose.foundation.gestures.verticalDrag
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,10 +36,12 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -44,18 +50,19 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.Space
+import kotlinx.coroutines.launch
 
 /**
  * Resizable Split-Screen tool dock so users keep viewing and scrolling the live webpage
  * while using DevTools, Bookmarks, History, Downloads, Settings, Docs, APIs, Passwords, or Reader.
- * - Portrait / compact: webpage on top, tool pane on bottom (draggable 28%..94%).
- * - Wide / tablet: webpage on left, tool pane on right (draggable 30%..68%).
- * - One-tap Half <-> Full toggle + instant Close.
+ * Tracks drag deltas in root screen coordinates to prevent frame-lag oscillation near bounds.
  */
 @Composable
 fun SplitToolDock(
@@ -70,15 +77,24 @@ fun SplitToolDock(
     modifier: Modifier = Modifier,
     content: @Composable () -> Unit
 ) {
+    val scope = rememberCoroutineScope()
     var splitFraction by remember(isExpandedScreen) {
-        mutableFloatStateOf(if (isExpandedScreen) 0.45f else 0.50f)
+        mutableFloatStateOf(if (isExpandedScreen) 0.45f else 0.52f)
+    }
+    var isDragging by remember { mutableStateOf(false) }
+    val animFraction = remember(isExpandedScreen) {
+        Animatable(if (isExpandedScreen) 0.45f else 0.52f)
     }
     val targetFraction = if (isFullscreen && !isExpandedScreen) 1f else if (isFullscreen) 0.92f else splitFraction
-    val animatedFraction by animateFloatAsState(
-        targetValue = targetFraction,
-        animationSpec = spring(dampingRatio = 0.85f, stiffness = 420f),
-        label = "split_fraction"
-    )
+
+    LaunchedEffect(targetFraction, isDragging) {
+        if (!isDragging) {
+            animFraction.animateTo(
+                targetValue = targetFraction,
+                animationSpec = spring(dampingRatio = 0.88f, stiffness = 460f)
+            )
+        }
+    }
 
     val containerShape = if (isExpandedScreen) {
         RoundedCornerShape(topStart = 20.dp, bottomStart = 20.dp)
@@ -88,7 +104,7 @@ fun SplitToolDock(
         RoundedCornerShape(topStart = 22.dp, topEnd = 22.dp)
     }
 
-    val safeFrac = animatedFraction.coerceIn(0.28f, 1f)
+    val safeFrac = animFraction.value.coerceIn(0.26f, 1f)
     val sizingModifier = if (isExpandedScreen) {
         Modifier
             .fillMaxHeight()
@@ -116,16 +132,33 @@ fun SplitToolDock(
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
             if (isExpandedScreen) {
                 Row(modifier = Modifier.fillMaxSize()) {
-                    // Vertical resize drag handle for tablet / wide landscape
+                    var handleCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                     Box(
                         modifier = Modifier
                             .fillMaxHeight()
-                            .width(14.dp)
+                            .width(16.dp)
                             .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                            .pointerInput(totalDimensionPx) {
-                                detectHorizontalDragGestures { _, dragAmount ->
-                                    if (!isFullscreen && totalDimensionPx > 1f) {
-                                        splitFraction = (splitFraction - dragAmount / totalDimensionPx).coerceIn(0.28f, 0.72f)
+                            .onGloballyPositioned { handleCoords = it }
+                            .pointerInput(totalDimensionPx, isFullscreen) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    var lastRoot = handleCoords?.localToRoot(down.position) ?: down.position
+                                    val drag = awaitHorizontalTouchSlopOrCancellation(down.id) { change, _ ->
+                                        change.consume()
+                                    }
+                                    if (drag != null && !isFullscreen && totalDimensionPx > 1f) {
+                                        isDragging = true
+                                        lastRoot = handleCoords?.localToRoot(drag.position) ?: drag.position
+                                        horizontalDrag(drag.id) { change ->
+                                            val curRoot = handleCoords?.localToRoot(change.position) ?: change.position
+                                            val dx = curRoot.x - lastRoot.x
+                                            lastRoot = curRoot
+                                            val next = (splitFraction - dx / totalDimensionPx).coerceIn(0.28f, 0.72f)
+                                            splitFraction = next
+                                            scope.launch { animFraction.snapTo(next) }
+                                            change.consume()
+                                        }
+                                        isDragging = false
                                     }
                                 }
                             },
@@ -156,19 +189,42 @@ fun SplitToolDock(
                 }
             } else {
                 Column(modifier = Modifier.fillMaxSize()) {
-                    // Horizontal drag bar + compact control header for portrait phones
+                    var headerCoords by remember { mutableStateOf<LayoutCoordinates?>(null) }
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .background(MaterialTheme.colorScheme.surfaceContainerLow)
-                            .pointerInput(totalDimensionPx) {
-                                detectVerticalDragGestures { _, dragAmount ->
-                                    if (totalDimensionPx > 1f) {
-                                        if (isFullscreen && dragAmount > 14f) {
-                                            onToggleFullscreen()
-                                        } else if (!isFullscreen) {
-                                            splitFraction = (splitFraction - dragAmount / totalDimensionPx).coerceIn(0.28f, 0.90f)
+                            .onGloballyPositioned { headerCoords = it }
+                            .pointerInput(totalDimensionPx, isFullscreen) {
+                                awaitEachGesture {
+                                    val down = awaitFirstDown(requireUnconsumed = false)
+                                    var lastRoot = headerCoords?.localToRoot(down.position) ?: down.position
+                                    val drag = awaitVerticalTouchSlopOrCancellation(down.id) { change, _ ->
+                                        change.consume()
+                                    }
+                                    if (drag != null && totalDimensionPx > 1f) {
+                                        isDragging = true
+                                        lastRoot = headerCoords?.localToRoot(drag.position) ?: drag.position
+                                        var exitTriggered = false
+                                        verticalDrag(drag.id) { change ->
+                                            val curRoot = headerCoords?.localToRoot(change.position) ?: change.position
+                                            val dy = curRoot.y - lastRoot.y
+                                            lastRoot = curRoot
+                                            if (isFullscreen) {
+                                                if (!exitTriggered && dy > 16f) {
+                                                    exitTriggered = true
+                                                    splitFraction = 0.72f
+                                                    scope.launch { animFraction.snapTo(0.72f) }
+                                                    onToggleFullscreen()
+                                                }
+                                            } else {
+                                                val next = (splitFraction - dy / totalDimensionPx).coerceIn(0.26f, 0.88f)
+                                                splitFraction = next
+                                                scope.launch { animFraction.snapTo(next) }
+                                            }
+                                            change.consume()
                                         }
+                                        isDragging = false
                                     }
                                 }
                             }

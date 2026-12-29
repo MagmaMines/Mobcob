@@ -5,12 +5,19 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.provider.MediaStore
 import android.view.ViewGroup
+import android.webkit.MimeTypeMap
 import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
+import java.io.File
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
@@ -39,17 +46,21 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBars
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.consumeWindowInsets
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -117,8 +128,10 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -166,7 +179,6 @@ import com.example.ui.components.FindInPageBar
 import com.example.ui.components.HistorySheet
 import com.example.ui.components.LicensesSheet
 import com.example.ui.components.PageAudioBar
-import com.example.ui.components.WebMediaBar
 import com.example.ui.components.PasswordsSheet
 import com.example.ui.components.PrivateTransitionOverlay
 import com.example.ui.components.PythonLabScreen
@@ -174,6 +186,7 @@ import com.example.ui.components.ReaderModeSheet
 import com.example.ui.components.SettingsSheet
 import com.example.ui.components.SiteInfoSheet
 import androidx.compose.material.icons.outlined.WarningAmber
+import com.example.engine.ExternalAppRouter
 import com.example.engine.RiskLevel
 import com.example.engine.SecurityScanner
 import com.example.ui.theme.WarningAmber
@@ -181,10 +194,8 @@ import com.example.ui.components.SplitToolDock
 import com.example.ui.components.StartPage
 import com.example.ui.components.AppleJsDialogSheet
 import com.example.ui.components.ApplePromptDialog
-import com.example.ui.components.AppleSelectPickerSheet
 import com.example.ui.components.TabSwitcherSheet
 import com.example.ui.components.WallpaperCropDialog
-import com.example.ui.components.WebInputAccessoryBar
 import com.example.ui.theme.Space
 import com.example.viewmodel.BrowserViewModel
 
@@ -228,17 +239,14 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
     val showPrivateTransition by viewModel.showPrivateTransition.collectAsStateWithLifecycle()
     val washOverlay by viewModel.washOverlay.collectAsStateWithLifecycle()
     val pageAudio by viewModel.pageAudio.collectAsStateWithLifecycle()
-    val webMedia by viewModel.webMedia.collectAsStateWithLifecycle()
     val consoleLogs by viewModel.consoleLogs.collectAsStateWithLifecycle()
     val domNodes by viewModel.domNodes.collectAsStateWithLifecycle()
     val storageItems by viewModel.storageItems.collectAsStateWithLifecycle()
     val perfSnapshot by viewModel.perfSnapshot.collectAsStateWithLifecycle()
     val isDevToolsLoading by viewModel.isDevToolsLoading.collectAsStateWithLifecycle()
     val pendingDownloadWarning by viewModel.pendingDownloadWarning.collectAsStateWithLifecycle()
-    val dismissedRiskUrl by viewModel.dismissedRiskUrl.collectAsStateWithLifecycle()
+    val dismissedRiskKeys by viewModel.dismissedRiskKeys.collectAsStateWithLifecycle()
     val jsDialog by viewModel.jsDialog.collectAsStateWithLifecycle()
-    val selectPicker by viewModel.selectPicker.collectAsStateWithLifecycle()
-    val inputFocus by viewModel.inputFocus.collectAsStateWithLifecycle()
 
     val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
     val activeAccount = remember(accounts, settings.activeAccountId) {
@@ -274,18 +282,6 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
         }
     }
 
-    // Lightweight Chrome-style active-tab HTML5 audio/video detector (paused on internal pages or fullscreen)
-    LaunchedEffect(activeTab.id, activeTab.url, fullscreenView) {
-        if (UrlHelper.isInternalUrl(activeTab.url) || fullscreenView != null) {
-            viewModel.refreshWebMedia()
-            return@LaunchedEffect
-        }
-        while (true) {
-            viewModel.refreshWebMedia()
-            kotlinx.coroutines.delay(1800L)
-        }
-    }
-
     val snackbarHostState = remember { SnackbarHostState() }
     LaunchedEffect(Unit) {
         viewModel.snackbar.collect { event ->
@@ -304,21 +300,124 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
         }
     }
 
+    var pendingCameraCaptureUri by remember { mutableStateOf<Uri?>(null) }
     val fileChooserLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenMultipleDocuments()
-    ) { uris ->
-        viewModel.onFileChooserResult(if (uris.isEmpty()) null else uris.toTypedArray())
+        contract = ActivityResultContracts.StartActivityForResult()
+    ) { activityResult ->
+        val captureUri = pendingCameraCaptureUri
+        pendingCameraCaptureUri = null
+        val uris: Array<Uri>? = if (activityResult.resultCode == Activity.RESULT_OK) {
+            val data = activityResult.data
+            val clip = data?.clipData
+            when {
+                clip != null && clip.itemCount > 0 -> Array(clip.itemCount) { i -> clip.getItemAt(i).uri }
+                data?.data != null -> arrayOf(data.data!!)
+                captureUri != null -> arrayOf(captureUri)
+                else -> null
+            }
+        } else {
+            null
+        }
+        viewModel.onFileChooserResult(uris)
     }
     LaunchedEffect(Unit) {
-        viewModel.fileChooserTrigger.collect { acceptTypes ->
-            fileChooserLauncher.launch(if (acceptTypes.isEmpty()) arrayOf("*/*") else acceptTypes)
+        viewModel.fileChooserTrigger.collect { req ->
+            val mimeMap = MimeTypeMap.getSingleton()
+            val normalizedMimes = req.acceptTypes
+                .flatMap { it.split(',') }
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() }
+                .mapNotNull { token ->
+                    when {
+                        token.contains('/') -> token
+                        token.startsWith('.') -> mimeMap.getMimeTypeFromExtension(token.removePrefix("."))
+                        else -> mimeMap.getMimeTypeFromExtension(token)
+                    }
+                }
+                .distinct()
+            val primaryMime = if (normalizedMimes.size == 1) normalizedMimes.first() else "*/*"
+            val wantsImage = normalizedMimes.isEmpty() || normalizedMimes.any { it.startsWith("image/") }
+            val wantsVideo = normalizedMimes.isEmpty() || normalizedMimes.any { it.startsWith("video/") }
+
+            fun launchChooser(allowCameraCapture: Boolean) {
+                val extraIntents = mutableListOf<Intent>()
+                var captureUri: Uri? = null
+                if (allowCameraCapture && (wantsImage || wantsVideo)) {
+                    val cameraDir = File(context.cacheDir, "camera").apply { mkdirs() }
+                    if (wantsVideo && !wantsImage) {
+                        val vidFile = File(cameraDir, "capture_${System.currentTimeMillis()}.mp4")
+                        captureUri = runCatching {
+                            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", vidFile)
+                        }.getOrNull()
+                        if (captureUri != null) {
+                            extraIntents += Intent(MediaStore.ACTION_VIDEO_CAPTURE).apply {
+                                putExtra(MediaStore.EXTRA_OUTPUT, captureUri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                            }
+                        }
+                    } else {
+                        val imgFile = File(cameraDir, "capture_${System.currentTimeMillis()}.jpg")
+                        captureUri = runCatching {
+                            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", imgFile)
+                        }.getOrNull()
+                        if (captureUri != null) {
+                            extraIntents += Intent(MediaStore.ACTION_IMAGE_CAPTURE).apply {
+                                putExtra(MediaStore.EXTRA_OUTPUT, captureUri)
+                                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+                            }
+                        }
+                    }
+                }
+                pendingCameraCaptureUri = captureUri
+                val contentIntent = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = primaryMime
+                    if (normalizedMimes.size > 1) {
+                        putExtra(Intent.EXTRA_MIME_TYPES, normalizedMimes.toTypedArray())
+                    }
+                    if (req.allowMultiple) {
+                        putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+                    }
+                }
+                val chooser = Intent.createChooser(contentIntent, "Select or capture file").apply {
+                    if (extraIntents.isNotEmpty()) {
+                        putExtra(Intent.EXTRA_INITIAL_INTENTS, extraIntents.toTypedArray())
+                    }
+                }
+                val launched = runCatching { fileChooserLauncher.launch(chooser); true }.getOrDefault(false)
+                if (!launched) {
+                    pendingCameraCaptureUri = null
+                    viewModel.onFileChooserResult(null)
+                    viewModel.emitSnackbar("No file picker app available")
+                }
+            }
+
+            if (req.captureEnabled && (wantsImage || wantsVideo)) {
+                val hasCamera = ContextCompat.checkSelfPermission(
+                    context, android.Manifest.permission.CAMERA
+                ) == PackageManager.PERMISSION_GRANTED
+                if (hasCamera) {
+                    launchChooser(allowCameraCapture = true)
+                } else {
+                    viewModel.requestRuntimePermissionsIfNeeded(
+                        arrayOf(android.Manifest.permission.CAMERA)
+                    ) { resMap ->
+                        launchChooser(allowCameraCapture = resMap[android.Manifest.permission.CAMERA] == true)
+                    }
+                }
+            } else {
+                val hasCamera = ContextCompat.checkSelfPermission(
+                    context, android.Manifest.permission.CAMERA
+                ) == PackageManager.PERMISSION_GRANTED
+                launchChooser(allowCameraCapture = hasCamera)
+            }
         }
     }
 
     val runtimePermLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { results ->
-        viewModel.consumeRuntimePermissionResult(results.values.any { it })
+        viewModel.consumeRuntimePermissionResult(results)
     }
     LaunchedEffect(runtimePermReq) {
         runtimePermReq?.let { runtimePermLauncher.launch(it.permissions) }
@@ -404,6 +503,7 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                 modifier = Modifier
                     .fillMaxSize()
                     .background(MaterialTheme.colorScheme.background)
+                    .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
             ) {
                 if (isExpanded) {
                     NavigationRail(
@@ -536,17 +636,65 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                             (if (isExpanded) maxWidth else maxHeight).toPx().coerceAtLeast(1f)
                         }
 
+                        val activeTabIdState = rememberUpdatedState(activeTab.id)
+                        val activeTabPrivateState = rememberUpdatedState(activeTab.isPrivate)
+                        val activeTabDesktopState = rememberUpdatedState(activeTab.isDesktopMode)
+                        val activeTabUrlState = rememberUpdatedState(activeTab.url)
+                        val liveWebViewPane = remember {
+                            movableContentOf<Modifier> { webViewMod ->
+                                val tabId = activeTabIdState.value
+                                val tabPrivate = activeTabPrivateState.value
+                                val tabDesktop = activeTabDesktopState.value
+                                val tabUrl = activeTabUrlState.value
+                                key(tabId) {
+                                    AndroidView(
+                                        factory = { ctx ->
+                                            val wv = viewModel.webViewPool.getOrCreate(
+                                                context = ctx,
+                                                tabId = tabId,
+                                                isPrivate = tabPrivate,
+                                                isDesktop = tabDesktop,
+                                                settingsProvider = { viewModel.settings.value },
+                                                callbacks = viewModel.webCallbacks
+                                            )
+                                            (wv.parent as? ViewGroup)?.removeView(wv)
+                                            wv.layoutParams = FrameLayout.LayoutParams(
+                                                ViewGroup.LayoutParams.MATCH_PARENT,
+                                                ViewGroup.LayoutParams.MATCH_PARENT
+                                            )
+                                            if (wv.url.isNullOrBlank() && tabUrl != MOBCOB_HOME_URL) {
+                                                wv.loadUrl(tabUrl)
+                                            }
+                                            wv
+                                        },
+                                        update = { wv ->
+                                            if (wv.layoutParams?.width != ViewGroup.LayoutParams.MATCH_PARENT ||
+                                                wv.layoutParams?.height != ViewGroup.LayoutParams.MATCH_PARENT
+                                            ) {
+                                                wv.layoutParams = FrameLayout.LayoutParams(
+                                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                                )
+                                            }
+                                            if (wv.url.isNullOrBlank() && tabUrl != MOBCOB_HOME_URL) {
+                                                wv.loadUrl(tabUrl)
+                                            }
+                                        },
+                                        modifier = webViewMod
+                                    )
+                                }
+                            }
+                        }
+
                         val renderWebPane: @Composable (Modifier) -> Unit = { webMod ->
                             Box(modifier = webMod.clipToBounds().background(MaterialTheme.colorScheme.background)) {
-                        val paneKey = Triple(
+                        val paneKey = Pair(
                             activeTab.id,
-                            when {
-                                activeTab.url == MOBCOB_HOME_URL -> 0
-                                activeTab.url == MOBCOB_PYTHON_URL -> 1
-                                activeTab.errorState.kind != PageErrorKind.NONE -> 2
-                                else -> 3
-                            },
-                            activeTab.errorState.kind
+                            when (activeTab.url) {
+                                MOBCOB_HOME_URL -> 0
+                                MOBCOB_PYTHON_URL -> 1
+                                else -> 2
+                            }
                         )
                         AnimatedContent(
                             targetState = paneKey,
@@ -557,7 +705,7 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                             },
                             modifier = Modifier.fillMaxSize(),
                             label = "browser_pane_transition"
-                        ) { (_, mode, _) ->
+                        ) { (_, mode) ->
                             when (mode) {
                                 0 -> {
                                     StartPage(
@@ -605,67 +753,39 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                     )
                                 }
 
-                                2 -> {
-                                    AnimatedErrorPage(
-                                        error = activeTab.errorState,
-                                        onRetry = viewModel::reloadOrStop,
-                                        onGoHome = { viewModel.navigateToUrl(MOBCOB_HOME_URL) },
-                                        onOpenOffline = { viewModel.setOverlay(ActiveOverlay.DownloadsOffline) },
-                                        onUpgradeHttps = { upgraded -> viewModel.navigateToUrl(upgraded) },
-                                        onAllowHttpOnce = { viewModel.allowHttpOnceAndLoad(it) }
-                                    )
-                                }
-
                                 else -> {
-                                    key(activeTab.id) {
-                                        AndroidView(
-                                            factory = { ctx ->
-                                                val wv = viewModel.webViewPool.getOrCreate(
-                                                    context = ctx,
-                                                    tabId = activeTab.id,
-                                                    isPrivate = activeTab.isPrivate,
-                                                    isDesktop = activeTab.isDesktopMode,
-                                                    settingsProvider = { viewModel.settings.value },
-                                                    callbacks = viewModel.webCallbacks
-                                                )
-                                                (wv.parent as? ViewGroup)?.removeView(wv)
-                                                wv.layoutParams = FrameLayout.LayoutParams(
-                                                    ViewGroup.LayoutParams.MATCH_PARENT,
-                                                    ViewGroup.LayoutParams.MATCH_PARENT
-                                                )
-                                                if (wv.url.isNullOrBlank() && activeTab.url != MOBCOB_HOME_URL) {
-                                                    wv.loadUrl(activeTab.url)
-                                                }
-                                                wv
-                                            },
-                                            update = { wv ->
-                                                if (wv.layoutParams?.width != ViewGroup.LayoutParams.MATCH_PARENT ||
-                                                    wv.layoutParams?.height != ViewGroup.LayoutParams.MATCH_PARENT
-                                                ) {
-                                                    wv.layoutParams = FrameLayout.LayoutParams(
-                                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                                        ViewGroup.LayoutParams.MATCH_PARENT
-                                                    )
-                                                }
-                                                if (wv.url.isNullOrBlank() && activeTab.url != MOBCOB_HOME_URL) {
-                                                    wv.loadUrl(activeTab.url)
-                                                }
-                                            },
-                                            modifier = Modifier.fillMaxSize()
-                                        )
+                                    Box(modifier = Modifier.fillMaxSize()) {
+                                        liveWebViewPane(Modifier.fillMaxSize())
+                                        androidx.compose.animation.AnimatedVisibility(
+                                            visible = activeTab.errorState.kind != PageErrorKind.NONE,
+                                            enter = fadeIn(tween(180)),
+                                            exit = fadeOut(tween(160))
+                                        ) {
+                                            AnimatedErrorPage(
+                                                error = activeTab.errorState,
+                                                onRetry = viewModel::reloadOrStop,
+                                                onGoHome = { viewModel.navigateToUrl(MOBCOB_HOME_URL) },
+                                                onOpenOffline = { viewModel.setOverlay(ActiveOverlay.DownloadsOffline) },
+                                                onUpgradeHttps = { upgraded -> viewModel.navigateToUrl(upgraded) },
+                                                onAllowHttpOnce = { viewModel.allowHttpOnceAndLoad(it) }
+                                            )
+                                        }
                                     }
                                 }
                             }
                         }
 
-                        // Auto-alert pill for suspicious HTTP links, phishing patterns, or heavy tracking scripts
+                        // Optional safety banner for suspicious HTTP links / phishing heuristics (off by default)
                         val urlAssessment = remember(activeTab.url, activeTab.blockedCount) {
                             SecurityScanner.scanUrl(activeTab.url, activeTab.blockedCount)
                         }
-                        val showRiskAlert = !UrlHelper.isInternalUrl(activeTab.url) &&
+                        val activeHost = remember(activeTab.url) { UrlHelper.displayHost(activeTab.url) }
+                        val showRiskAlert = settings.safetyAlertsEnabled &&
+                            !UrlHelper.isInternalUrl(activeTab.url) &&
                             activeTab.errorState.kind == PageErrorKind.NONE &&
                             urlAssessment.level != RiskLevel.SAFE &&
-                            dismissedRiskUrl != activeTab.url
+                            activeTab.url !in dismissedRiskKeys &&
+                            activeHost !in dismissedRiskKeys
                         val riskBannerColor = if (urlAssessment.level == RiskLevel.DANGER) RoseDanger else WarningAmber
 
                         Column(
@@ -771,22 +891,6 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                     onChangeSpeed = viewModel::setPageAudioSpeed,
                                     onDownloadAudio = viewModel::downloadPageAudio,
                                     onClose = viewModel::closePageAudio
-                                )
-                            }
-                            AnimatedVisibility(
-                                visible = webMedia.hasMedia && !webMedia.isDismissed && !pageAudio.isVisible && !UrlHelper.isInternalUrl(activeTab.url),
-                                enter = slideInVertically(
-                                    animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
-                                ) { it / 2 } + fadeIn(),
-                                exit = slideOutVertically { it / 2 } + fadeOut()
-                            ) {
-                                WebMediaBar(
-                                    state = webMedia,
-                                    onTogglePlay = viewModel::toggleWebMediaPlay,
-                                    onSeekBy = viewModel::seekWebMediaBy,
-                                    onToggleMute = viewModel::toggleWebMediaMute,
-                                    onCycleSpeed = viewModel::cycleWebMediaSpeed,
-                                    onDismiss = viewModel::dismissWebMedia
                                 )
                             }
                         }
@@ -953,7 +1057,6 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                         storageItems = storageItems,
                                         perfSnapshot = perfSnapshot,
                                         isLoading = isDevToolsLoading,
-                                        thirdPartyScriptsBlocked = settings.blockThirdPartyScripts,
                                         onRefresh = viewModel::refreshDevTools,
                                         onRunJs = viewModel::runDevToolsConsoleJs,
                                         onClearConsole = viewModel::clearConsoleLogs,
@@ -1022,6 +1125,17 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                 onOpenMenu = { viewModel.setOverlay(ActiveOverlay.Menu) }
                             )
                         }
+                    } else {
+                        // Balanced bottom safe inset when URL bar is at the top so the WebView
+                        // never bleeds behind Android system navigation buttons or gesture sensors
+                        Spacer(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surface)
+                                .windowInsetsPadding(
+                                    WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)
+                                )
+                        )
                     }
                 }
             }
@@ -1110,11 +1224,9 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                 onOpenAbout = { viewModel.setOverlay(ActiveOverlay.About) },
                 oledDarkMode = settings.oledDarkMode,
                 grayscaleMode = settings.grayscaleMode,
-                linkClickPanelEnabled = settings.linkClickPanelEnabled,
                 canReopenClosed = viewModel.canReopenClosedTab(),
                 onToggleOledDark = viewModel::toggleOledDarkMode,
                 onToggleGrayscale = viewModel::toggleGrayscaleMode,
-                onToggleLinkClickPanel = viewModel::toggleLinkClickPanel,
                 onTranslatePage = { viewModel.translateUrl(activeTab.url) },
                 onPrintPage = { viewModel.printCurrentPage(context) },
                 onReopenClosed = viewModel::reopenLastClosedTab,
@@ -1150,53 +1262,25 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
             else -> Unit
         }
 
-        // Compact modern floating Chrome Link / Button / Media Action Panel
+        // Clean Brave/Chrome-style Link / Image / Media Action Panel
         contextTarget?.let { target ->
             ContextActionSheet(
                 target = target,
-                linkClickPanelEnabled = settings.linkClickPanelEnabled,
-                oledDarkMode = settings.oledDarkMode,
-                grayscaleMode = settings.grayscaleMode,
-                isDesktopMode = activeTab.isDesktopMode,
-                onToggleLinkClickPanel = viewModel::toggleLinkClickPanel,
-                onOpenPage = { url -> viewModel.openUrlBypassingPanel(url) },
-                onActivateButton = { t -> viewModel.activateButtonTarget(t) },
+                onOpenPage = { url -> viewModel.navigateToUrl(url) },
                 onOpenNewTab = { url -> viewModel.createNewTab(url = url, isPrivate = false, switchTo = true) },
                 onOpenBackgroundTab = { url -> viewModel.openInBackgroundTab(url, isPrivate = activeTab.isPrivate) },
                 onOpenPrivateTab = { url -> viewModel.createNewTab(url = url, isPrivate = true, switchTo = true) },
-                onOpenInGroup = { url, group -> viewModel.createNewTab(url = url, isPrivate = activeTab.isPrivate, groupName = group, switchTo = true) },
-                onDuplicateCurrentTab = { viewModel.duplicateTab(activeTab.id) },
                 onOpenExternal = { url ->
-                    runCatching {
-                        val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
-                            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        }
-                        context.startActivity(intent)
+                    if (!ExternalAppRouter.openExplicitlyInExternalApp(context, url)) {
+                        viewModel.emitSnackbar("No external app found for this link")
                     }
                 },
                 onDownload = { url -> viewModel.requestDownload(url) },
-                onSaveOffline = viewModel::saveCurrentPageOffline,
                 onBookmarkUrl = { title, url -> viewModel.bookmarkUrl(title, url, isPinned = false) },
-                onPinShortcut = { title, url -> viewModel.bookmarkUrl(title, url, isPinned = true) },
-                onOpenReader = viewModel::openReaderMode,
-                onOpenListen = viewModel::openPageAudio,
                 onCopyText = { text, msg -> copyText(text, msg) },
                 onShare = { url -> shareText(url) },
-                onFindInPage = viewModel::openFindInPage,
-                onTranslate = viewModel::translateUrl,
-                onPrintPdf = { viewModel.printCurrentPage(context) },
-                onToggleDesktop = viewModel::toggleDesktopMode,
-                onToggleOledDark = viewModel::toggleOledDarkMode,
-                onToggleGrayscale = viewModel::toggleGrayscaleMode,
-                onOpenSiteInfo = { viewModel.setOverlay(ActiveOverlay.SiteInfo) },
-                onViewSource = viewModel::openViewSource,
-                onInspectSelector = viewModel::inspectSelectorInDevTools,
                 onSearchText = { q -> viewModel.searchWebFor(q, inNewTab = true) },
                 onReverseImageSearch = viewModel::reverseImageSearch,
-                onOpenHistory = { viewModel.setOverlay(ActiveOverlay.History) },
-                onOpenDownloads = { viewModel.setOverlay(ActiveOverlay.DownloadsOffline) },
-                onOpenPasswords = { viewModel.setOverlay(ActiveOverlay.Passwords) },
-                onOpenSettings = { viewModel.setOverlay(ActiveOverlay.Settings) },
                 onDismiss = viewModel::dismissContextPanel
             )
         }
@@ -1224,62 +1308,12 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
             )
         }
 
-        // Safari-style floating keyboard input accessory bar when typing in web forms
-        AnimatedVisibility(
-            visible = inputFocus.isFocused &&
-                !isOmniboxEditing &&
-                !isFindActive &&
-                overlay == ActiveOverlay.None &&
-                jsDialog == null &&
-                selectPicker == null &&
-                !UrlHelper.isInternalUrl(activeTab.url),
-            enter = slideInVertically(
-                animationSpec = spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)
-            ) { it } + fadeIn(),
-            exit = slideOutVertically { it } + fadeOut(),
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .imePadding()
-                .navigationBarsPadding()
-                .padding(bottom = 4.dp)
-        ) {
-            WebInputAccessoryBar(
-                state = inputFocus,
-                onPaste = {
-                    val text = runCatching {
-                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                        cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                    }.getOrDefault("")
-                    if (text.isNotEmpty()) {
-                        viewModel.performWebInputAction("paste", text)
-                    } else {
-                        viewModel.emitSnackbar("Clipboard is empty")
-                    }
-                },
-                onClear = { viewModel.performWebInputAction("clear") },
-                onDone = {
-                    viewModel.performWebInputAction("done")
-                    val imm = context.getSystemService(Context.INPUT_METHOD_SERVICE) as? android.view.inputmethod.InputMethodManager
-                    imm?.hideSoftInputFromWindow(view.windowToken, 0)
-                }
-            )
-        }
-
-        // Apple-style frosted web JS dialogs (replaces ugly native alert/confirm/prompt/beforeunload)
+        // Frosted web JS dialogs
         jsDialog?.let { dlg ->
             AppleJsDialogSheet(
                 state = dlg,
                 onConfirm = { promptVal -> viewModel.confirmJsDialog(promptVal) },
                 onCancel = { viewModel.cancelPendingJsDialog() }
-            )
-        }
-
-        // Apple-style frosted HTML <select> picker sheet (replaces native Android dropdown dialog)
-        selectPicker?.let { picker ->
-            AppleSelectPickerSheet(
-                state = picker,
-                onSelect = { idx -> viewModel.selectWebOption(idx) },
-                onDismiss = { viewModel.dismissSelectPicker() }
             )
         }
 

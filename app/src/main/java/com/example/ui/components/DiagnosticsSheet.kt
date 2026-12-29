@@ -118,7 +118,7 @@ fun DiagnosticsSheet(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             Text(
-                                text = "$totalWindow window interfaces",
+                                text = "$totalWindow window APIs · Real Chromium (no APIs faked)",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                             )

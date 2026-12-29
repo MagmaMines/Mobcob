@@ -54,8 +54,7 @@ class WebViewPool(
     fun applySettingsAll(
         settings: BrowserSettings,
         tabs: List<BrowserTab>,
-        activeTabId: String? = null,
-        accentHex: String = "#2563EB"
+        activeTabId: String? = null
     ) {
         setMaxLiveViews(settings.maxLiveWorkers)
         val tabMap = tabs.associateBy { it.id }
@@ -69,19 +68,6 @@ class WebViewPool(
                 siteJsAllowed = tab?.siteJsAllowed,
                 siteCookiesAllowed = tab?.siteCookiesAllowed
             )
-            if (view.settings.javaScriptEnabled && view.url?.startsWith("http") == true) {
-                view.evaluateJavascript(
-                    if (settings.oledDarkMode) MobcobWebViewFactory.OLED_DARK_APPLY_JS
-                    else MobcobWebViewFactory.OLED_DARK_REMOVE_JS,
-                    null
-                )
-                view.evaluateJavascript(MobcobWebViewFactory.buildWebPolishJs(accentHex), null)
-                view.evaluateJavascript(MobcobWebViewFactory.WEB_UI_ENHANCE_BRIDGE_JS, null)
-                view.evaluateJavascript(
-                    "window.__mobcobLinkPanelEnabled = ${settings.linkClickPanelEnabled};",
-                    null
-                )
-            }
         }
         if (settings.resourceGuardEnabled && tabs.isNotEmpty()) {
             val keepId = activeTabId ?: tabs.maxByOrNull { it.lastUpdated }?.id.orEmpty()
@@ -389,32 +375,11 @@ class WebViewPool(
         }
     }
 
-    fun clickElementBySelector(tabId: String, selector: String, onResult: (Boolean) -> Unit = {}) {
-        val view = pool[tabId] ?: return onResult(false)
-        if (selector.isBlank()) return onResult(false)
-        val sq = org.json.JSONObject.quote(selector)
-        val js = """
-            (function(){
-              try {
-                var el = document.querySelector($sq);
-                if (!el) return 'MISSING';
-                if (el.hasAttribute && el.hasAttribute('data-mobcob-tap')) {
-                  el.removeAttribute('data-mobcob-tap');
-                }
-                window.__mobcobBypassClick = true;
-                if (el.focus) el.focus();
-                el.click();
-                setTimeout(function(){ window.__mobcobBypassClick = false; }, 450);
-                return 'OK';
-              } catch(e) {
-                window.__mobcobBypassClick = false;
-                return 'ERR';
-              }
-            })();
-        """.trimIndent()
-        view.evaluateJavascript(js) { raw ->
-            onResult(raw?.contains("OK") == true)
-        }
+    fun fetchBlobForDownload(tabId: String, blobUrl: String, fileName: String, mimeType: String): Boolean {
+        val view = pool[tabId] ?: return false
+        if (!view.settings.javaScriptEnabled) return false
+        view.evaluateJavascript(MobcobWebViewFactory.buildBlobFetchJs(blobUrl, fileName, mimeType), null)
+        return true
     }
 
     fun printActivePage(context: Context, tabId: String, jobName: String): Boolean {
@@ -428,25 +393,6 @@ class WebViewPool(
         }.getOrDefault(false)
     }
 
-    fun detectActiveMedia(tabId: String, onResult: (String) -> Unit) {
-        val view = pool[tabId] ?: return onResult("{\"hasMedia\":false}")
-        if (!view.settings.javaScriptEnabled || view.url?.startsWith("http") != true) {
-            return onResult("{\"hasMedia\":false}")
-        }
-        view.evaluateJavascript(MobcobWebViewFactory.DETECT_ACTIVE_MEDIA_JS) { raw ->
-            onResult(raw ?: "{\"hasMedia\":false}")
-        }
-    }
-
-    fun controlMedia(tabId: String, action: String, value: Float = 0f, onResult: (String) -> Unit = {}) {
-        val view = pool[tabId] ?: return onResult("NO_MEDIA")
-        if (!view.settings.javaScriptEnabled) return onResult("NO_JS")
-        view.evaluateJavascript(MobcobWebViewFactory.buildMediaControlJs(action, value)) { raw ->
-            val clean = runCatching { org.json.JSONTokener(raw ?: "\"\"").nextValue().toString() }.getOrDefault("OK")
-            onResult(clean)
-        }
-    }
-
     fun setPageMuted(tabId: String, muted: Boolean, onDone: () -> Unit = {}) {
         val view = pool[tabId] ?: return onDone()
         if (!view.settings.javaScriptEnabled) return onDone()
@@ -457,23 +403,5 @@ class WebViewPool(
         val view = pool[tabId] ?: return
         if (!view.settings.javaScriptEnabled) return
         view.evaluateJavascript(MobcobWebViewFactory.buildScrollJs(toBottom), null)
-    }
-
-    fun selectOption(tabId: String, token: String, index: Int) {
-        val view = pool[tabId] ?: return
-        if (!view.settings.javaScriptEnabled) return
-        view.evaluateJavascript(MobcobWebViewFactory.buildSelectOptionJs(token, index), null)
-    }
-
-    fun clearSelectToken(tabId: String, token: String) {
-        val view = pool[tabId] ?: return
-        if (!view.settings.javaScriptEnabled) return
-        view.evaluateJavascript(MobcobWebViewFactory.buildClearSelectTokenJs(token), null)
-    }
-
-    fun performInputAction(tabId: String, action: String, text: String = "") {
-        val view = pool[tabId] ?: return
-        if (!view.settings.javaScriptEnabled) return
-        view.evaluateJavascript(MobcobWebViewFactory.buildInputActionJs(action, text), null)
     }
 }
