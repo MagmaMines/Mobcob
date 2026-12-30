@@ -151,9 +151,18 @@ fun StartPage(
     onOpenDownloads: () -> Unit,
     onOpenOffline: () -> Unit,
     onAddShortcut: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isBatterySaverActive: Boolean = false
 ) {
-    val hasRichWallpaper = !isPrivate && settings.homepageWallpaper != HomepageWallpaper.NONE.id
+    val customWallpaperExists = remember(settings.customWallpaperPath) {
+        settings.customWallpaperPath.isNotBlank() &&
+            java.io.File(settings.customWallpaperPath).let { it.exists() && it.length() > 0L }
+    }
+    val hasRichWallpaper = !isPrivate && when (settings.homepageWallpaper) {
+        HomepageWallpaper.NONE.id -> false
+        HomepageWallpaper.CUSTOM_IMAGE.id, HomepageWallpaper.CUSTOM_VIDEO.id -> customWallpaperExists
+        else -> true
+    }
     val heroTextColor = if (hasRichWallpaper) Color.White else MaterialTheme.colorScheme.onSurface
     val heroMutedColor = if (hasRichWallpaper) Color.White.copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant
     val plateColor = if (hasRichWallpaper) {
@@ -218,6 +227,7 @@ fun StartPage(
         HomepageBackgroundLayer(
             settings = settings,
             isPrivate = isPrivate,
+            isBatterySaverActive = isBatterySaverActive,
             modifier = Modifier.fillMaxSize()
         )
 

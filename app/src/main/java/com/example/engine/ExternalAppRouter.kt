@@ -20,10 +20,30 @@ object ExternalAppRouter {
 
     private val INTERNAL_AUTH_OR_SEARCH_HOSTS = setOf(
         "accounts.google.com",
+        "accounts.youtube.com",
+        "myaccount.google.com",
+        "apis.google.com",
+        "consent.google.com",
+        "ogs.google.com",
         "oauth2.googleapis.com",
+        "gstatic.com",
+        "ssl.gstatic.com",
+        "googleusercontent.com",
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "music.youtube.com",
+        "studio.youtube.com",
+        "youtu.be",
         "login.microsoftonline.com",
         "login.live.com",
+        "login.microsoft.com",
+        "login.yahoo.com",
         "appleid.apple.com",
+        "id.atlassian.com",
+        "github.com",
+        "login.github.com",
+        "auth.openai.com",
         "auth0.com",
         "challenges.cloudflare.com",
         "www.google.com",
@@ -37,6 +57,74 @@ object ExternalAppRouter {
         "startpage.com",
         "en.wikipedia.org"
     )
+
+    private val AUTH_HOST_PREFIXES = listOf(
+        "accounts.", "login.", "oauth.", "auth.", "signin.", "sso.", "id.", "consent."
+    )
+
+    private val AUTH_URL_TOKENS = listOf(
+        "oauth", "signin", "servicelogin", "checkcookie", "setosid", "passive=true",
+        "redirect_uri=", "response_type=", "id_token=", "access_token=", "authuser=",
+        "continue=", "client_id=", "/auth/", "/login/", "/sso/", "/oauth/"
+    )
+
+    fun isDefaultBrowser(context: Context): Boolean {
+        return runCatching {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val roleManager = context.getSystemService(android.app.role.RoleManager::class.java)
+                if (roleManager != null && roleManager.isRoleAvailable(android.app.role.RoleManager.ROLE_BROWSER)) {
+                    return@runCatching roleManager.isRoleHeld(android.app.role.RoleManager.ROLE_BROWSER)
+                }
+            }
+            val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+                .addCategory(Intent.CATEGORY_BROWSABLE)
+            val resolved = context.packageManager.resolveActivity(probe, PackageManager.MATCH_DEFAULT_ONLY)
+            resolved?.activityInfo?.packageName == context.packageName
+        }.getOrDefault(false)
+    }
+
+    fun buildDefaultBrowserRoleIntent(context: Context): Intent {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            val roleManager = context.getSystemService(android.app.role.RoleManager::class.java)
+            if (roleManager != null && roleManager.isRoleAvailable(android.app.role.RoleManager.ROLE_BROWSER)) {
+                return roleManager.createRequestRoleIntent(android.app.role.RoleManager.ROLE_BROWSER)
+            }
+        }
+        return Intent(android.provider.Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+    }
+
+    fun isGoogleOrYouTubeFamily(host: String?): Boolean {
+        val h = host?.trim()?.lowercase().orEmpty()
+        if (h.isBlank()) return false
+        return h == "youtu.be" ||
+            h.endsWith(".youtube.com") || h == "youtube.com" ||
+            h.endsWith(".google.com") || h == "google.com" ||
+            h.endsWith(".googleapis.com") || h.endsWith(".gstatic.com") ||
+            h.endsWith(".googleusercontent.com")
+    }
+
+    fun isOAuthOrAuthFlowUrl(currentPageUrl: String?, targetUri: Uri): Boolean {
+        val currentUri = runCatching {
+            if (currentPageUrl.isNullOrBlank()) null else Uri.parse(currentPageUrl)
+        }.getOrNull()
+        val currentHost = currentUri?.host?.trim()?.lowercase().orEmpty()
+        val targetHost = targetUri.host?.trim()?.lowercase().orEmpty()
+
+        // Never hand off redirects originating from an auth/login/consent host
+        if (AUTH_HOST_PREFIXES.any { currentHost.startsWith(it) || targetHost.startsWith(it) }) {
+            return true
+        }
+        if (isGoogleOrYouTubeFamily(currentHost) && isGoogleOrYouTubeFamily(targetHost)) {
+            return true
+        }
+        val targetLower = targetUri.toString().lowercase()
+        val currentLower = currentPageUrl?.lowercase().orEmpty()
+        if (AUTH_URL_TOKENS.any { targetLower.contains(it) }) return true
+        if (currentHost.isNotBlank() && AUTH_URL_TOKENS.any { currentLower.contains(it) }) return true
+        return false
+    }
 
     fun parseIntentUri(rawUrl: String): Intent? {
         if (!rawUrl.startsWith("intent:", ignoreCase = true)) return null
@@ -72,18 +160,17 @@ object ExternalAppRouter {
     }
 
     /**
-     * Only hand off http(s) links to installed native apps when navigating/redirecting to a
-     * different destination domain (e.g. Google/X/web link -> YouTube/Spotify/Reddit app),
-     * while keeping intra-site browsing and login/search flows smoothly inside Mobcob.
+     * Only hand off http(s) links to installed native apps when navigating to a different
+     * destination domain, while keeping intra-site browsing, Google/YouTube sessions, and
+     * OAuth login/continue flows strictly inside Mobcob.
      */
     fun isEligibleForExternalAppHandoff(currentPageUrl: String?, targetUri: Uri): Boolean {
         val scheme = targetUri.scheme?.lowercase().orEmpty()
         if (scheme != "http" && scheme != "https") return false
         val targetHost = targetUri.host?.trim()?.lowercase().orEmpty()
         if (targetHost.isBlank() || targetHost in INTERNAL_AUTH_OR_SEARCH_HOSTS) return false
-        if (targetHost.startsWith("accounts.") || targetHost.startsWith("login.") || targetHost.startsWith("oauth.")) {
-            return false
-        }
+        if (isOAuthOrAuthFlowUrl(currentPageUrl, targetUri)) return false
+        if (isGoogleOrYouTubeFamily(targetHost)) return false
         val currentHost = runCatching {
             if (currentPageUrl.isNullOrBlank()) "" else Uri.parse(currentPageUrl).host.orEmpty()
         }.getOrDefault("")
@@ -162,6 +249,50 @@ object ExternalAppRouter {
             return tryStartNonSelf(context, parsed)
         }
         if (launchHttpAppLinkIfInstalled(context, uri)) return true
+        return tryStartNonSelf(
+            context,
+            Intent(Intent.ACTION_VIEW, uri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+        )
+    }
+
+    /**
+     * Opens an HTTP(S) page in another installed browser (preferring Chrome/Brave if present),
+     * skipping Mobcob itself. Useful for sites that require full Chromium Site Isolation /
+     * SharedArrayBuffer (not supported inside Android WebView, Chromium #40914606).
+     */
+    fun openInExternalBrowser(context: Context, url: String): Boolean {
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase().orEmpty()
+        if (scheme != "http" && scheme != "https") return openExplicitlyInExternalApp(context, url)
+
+        val pm = context.packageManager
+        val probe = Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        val candidates = runCatching {
+            pm.queryIntentActivities(probe, PackageManager.MATCH_DEFAULT_ONLY)
+                .mapNotNull { it.activityInfo?.packageName }
+                .distinct()
+                .filter { it != context.packageName }
+        }.getOrDefault(emptyList())
+
+        val preferred = listOf(
+            "com.android.chrome",
+            "com.brave.browser",
+            "org.mozilla.firefox",
+            "com.microsoft.emmx"
+        ).firstOrNull { it in candidates } ?: candidates.firstOrNull()
+
+        if (preferred != null) {
+            val targetIntent = Intent(Intent.ACTION_VIEW, uri).apply {
+                addCategory(Intent.CATEGORY_BROWSABLE)
+                setPackage(preferred)
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            if (runCatching { context.startActivity(targetIntent) }.isSuccess) return true
+        }
         return tryStartNonSelf(
             context,
             Intent(Intent.ACTION_VIEW, uri).apply {

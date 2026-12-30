@@ -58,6 +58,7 @@ fun DiagnosticsSheet(
     onRefresh: () -> Unit,
     onDismiss: () -> Unit,
     report: WebApiDiagnosticsReport = WebApiDiagnosticsReport(apiItems = items),
+    isGeckoEngine: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onDismiss)
@@ -118,9 +119,22 @@ fun DiagnosticsSheet(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             Text(
-                                text = "$totalWindow window APIs · Real Chromium (no APIs faked)",
+                                text = if (isGeckoEngine) {
+                                    "$totalWindow window APIs · Real Firefox GeckoView 144 (zero stubs)"
+                                } else {
+                                    "$totalWindow window APIs · Real Chromium WebView (zero stubs)"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                            )
+                            Text(
+                                text = if (isGeckoEngine) {
+                                    "Native SharedArrayBuffer, COOP/COEP & Service Workers"
+                                } else {
+                                    "SharedArrayBuffer & WebUSB/BT are gated by Android WebView (#40914606)"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f)
                             )
                         }
                         IconButton(onClick = onRefresh, modifier = Modifier.testTag("diagnostics_refresh")) {

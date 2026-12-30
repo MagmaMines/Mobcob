@@ -343,7 +343,7 @@ fun BrowserAddressBar(
                                     Icon(
                                         imageVector = Icons.Rounded.Shield,
                                         contentDescription = "Mobcob Homepage · Verified Safe",
-                                        tint = SecureGreen,
+                                        tint = if (tab.isPrivate) PrivateAccent else SecureGreen,
                                         modifier = Modifier.size(16.dp)
                                     )
                                 }
@@ -365,6 +365,7 @@ fun BrowserAddressBar(
                             )
 
                             if (tab.blockedCount > 0) {
+                                val badgeAccent = if (tab.isPrivate) PrivateAccent else SecureGreen
                                 Row(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(2.dp),
@@ -372,20 +373,20 @@ fun BrowserAddressBar(
                                         .padding(end = 3.dp)
                                         .minimumInteractiveComponentSize()
                                         .clip(RoundedCornerShape(99.dp))
-                                        .background(SecureGreen.copy(alpha = 0.16f))
+                                        .background(badgeAccent.copy(alpha = 0.16f))
                                         .bouncePress(pressedScale = 0.86f, enableHaptic = true, onClick = onSiteInfoClick)
                                         .padding(horizontal = 6.dp, vertical = 2.dp)
                                 ) {
                                     Icon(
                                         Icons.Rounded.Shield,
                                         contentDescription = "Blocked ads and trackers",
-                                        tint = SecureGreen,
+                                        tint = badgeAccent,
                                         modifier = Modifier.size(11.dp)
                                     )
                                     Text(
                                         text = tab.blockedCount.toString(),
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = SecureGreen
+                                        color = badgeAccent
                                     )
                                 }
                             }

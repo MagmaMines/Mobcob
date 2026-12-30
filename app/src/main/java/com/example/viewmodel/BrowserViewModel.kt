@@ -8,6 +8,7 @@ import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
+import android.os.PowerManager
 import android.provider.MediaStore
 import android.util.Base64
 import android.view.View
@@ -23,6 +24,9 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.ActiveOverlay
 import com.example.data.ApiDiagnosticItem
+import com.example.data.BatterySaverMode
+import com.example.data.BrowserEngine
+import com.example.data.MemoryTelemetrySnapshot
 import com.example.data.WebApiDiagnosticsReport
 import com.example.data.BookmarkEntity
 import com.example.data.BrowserAccountEntity
@@ -68,6 +72,7 @@ import com.example.engine.RiskLevel
 import com.example.engine.SecurityScanner
 import com.example.engine.UrlHelper
 import com.example.engine.VaultCrypto
+import com.example.engine.GeckoViewPool
 import com.example.engine.WebViewPool
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -110,6 +115,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val repository = BrowserRepository(database, settingsStore)
 
     val webViewPool = WebViewPool(maxLiveViews = 4)
+    val geckoPool = GeckoViewPool(maxLiveSessions = 4)
+
+    fun isGeckoEngine(): Boolean = settings.value.browserEngine == BrowserEngine.GECKOVIEW.id
+
+    fun activeWorkerCount(): Int =
+        if (isGeckoEngine()) geckoPool.activeCount() else webViewPool.activeCount()
 
     val settings: StateFlow<BrowserSettings> = repository.settings
         .stateIn(viewModelScope, SharingStarted.Eagerly, BrowserSettings())
@@ -209,6 +220,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     private val _isOnline = MutableStateFlow(true)
     val isOnline: StateFlow<Boolean> = _isOnline.asStateFlow()
 
+    private val _isOsPowerSaveMode = MutableStateFlow(false)
+    val isOsPowerSaveMode: StateFlow<Boolean> = _isOsPowerSaveMode.asStateFlow()
+
+    private val _isBatterySaverActive = MutableStateFlow(false)
+    val isBatterySaverActive: StateFlow<Boolean> = _isBatterySaverActive.asStateFlow()
+
+    private val _isDefaultBrowser = MutableStateFlow(false)
+    val isDefaultBrowser: StateFlow<Boolean> = _isDefaultBrowser.asStateFlow()
+
+    private val _memoryTelemetry = MutableStateFlow(MemoryTelemetrySnapshot())
+    val memoryTelemetry: StateFlow<MemoryTelemetrySnapshot> = _memoryTelemetry.asStateFlow()
+
     private val _readerArticle = MutableStateFlow<ReaderArticle?>(null)
     val readerArticle: StateFlow<ReaderArticle?> = _readerArticle.asStateFlow()
 
@@ -251,6 +274,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     val jsDialog: StateFlow<WebJsDialogState?> = _jsDialog.asStateFlow()
     private var pendingJsResult: JsResult? = null
     private var pendingJsPromptResult: JsPromptResult? = null
+    private var pendingGeckoJsCallback: ((confirmed: Boolean, input: String?) -> Unit)? = null
 
     private val undoneArchiveIds: MutableSet<Long> = java.util.Collections.synchronizedSet(mutableSetOf())
     private val cacheBypassReloadTabs: MutableSet<String> = java.util.Collections.synchronizedSet(mutableSetOf())
@@ -325,6 +349,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     private val recentlyClosedStack = ArrayDeque<BrowserTab>()
     private val httpOnceAllowlist = mutableSetOf<String>()
+    private val noTabOverrides = Triple<Boolean?, Boolean?, Boolean?>(null, null, null)
+    private val tabOverridesCache = java.util.concurrent.ConcurrentHashMap<String, Triple<Boolean?, Boolean?, Boolean?>>()
+    private val consoleBuffer = ArrayDeque<ConsoleLogEntry>(150)
     private val pendingBlockedCounts = java.util.concurrent.ConcurrentHashMap<String, java.util.concurrent.atomic.AtomicInteger>()
     private val blockedFlushScheduled = java.util.concurrent.atomic.AtomicBoolean(false)
     private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
@@ -353,7 +380,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         override fun onPageCommitVisible(tabId: String, url: String) {
             if (loadHadErrorTabs[tabId] != true && !url.startsWith("chrome-error://", ignoreCase = true)) {
-                updateTab(tabId) { it.copy(errorState = PageErrorState()) }
+                updateTab(tabId) {
+                    if (it.errorState.kind == PageErrorKind.NONE) it else it.copy(errorState = PageErrorState())
+                }
             }
         }
 
@@ -397,15 +426,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
 
         override fun onProgressChanged(tabId: String, progress: Int) {
-            updateTab(tabId) { it.copy(progress = progress, isLoading = progress in 1..99) }
+            val loading = progress in 1..99
+            updateTab(tabId) {
+                if (it.progress == progress && it.isLoading == loading) it
+                else it.copy(progress = progress, isLoading = loading)
+            }
         }
 
         override fun onTitleChanged(tabId: String, title: String) {
-            updateTab(tabId) { it.copy(title = title) }
+            updateTab(tabId) { if (it.title == title) it else it.copy(title = title) }
         }
 
         override fun onNavStateChanged(tabId: String, canBack: Boolean, canForward: Boolean) {
-            updateTab(tabId) { it.copy(canGoBack = canBack, canGoForward = canForward) }
+            updateTab(tabId) {
+                if (it.canGoBack == canBack && it.canGoForward == canForward) it
+                else it.copy(canGoBack = canBack, canGoForward = canForward)
+            }
         }
 
         override fun onPageError(tabId: String, error: PageErrorState) {
@@ -422,7 +458,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     blockedFlushScheduled.set(false)
                     val snapshot = mutableMapOf<String, Int>()
                     pendingBlockedCounts.keys.forEach { key ->
-                        val delta = pendingBlockedCounts.remove(key)?.get() ?: 0
+                        val delta = pendingBlockedCounts.remove(key)?.getAndSet(0) ?: 0
                         if (delta > 0) snapshot[key] = delta
                     }
                     if (snapshot.isNotEmpty()) {
@@ -433,7 +469,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                             }
                         }
                     }
-                }, 350L)
+                }, 400L)
             }
         }
 
@@ -525,21 +561,23 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             lineNumber: Int
         ) {
             if (message.isBlank()) return
-            _consoleLogs.update { current ->
-                (listOf(
-                    ConsoleLogEntry(
-                        level = level,
-                        message = message.take(600),
-                        source = source.substringAfterLast('/').take(48),
-                        lineNumber = lineNumber
-                    )
-                ) + current).take(150)
+            val entry = ConsoleLogEntry(
+                level = level,
+                message = message.take(600),
+                source = source.substringAfterLast('/').take(48),
+                lineNumber = lineNumber
+            )
+            synchronized(consoleBuffer) {
+                consoleBuffer.addFirst(entry)
+                while (consoleBuffer.size > 150) consoleBuffer.removeLast()
+                if (_activeOverlay.value == ActiveOverlay.DevTools || level == "ERROR") {
+                    _consoleLogs.value = consoleBuffer.toList()
+                }
             }
         }
 
         override fun getTabOverrides(tabId: String): Triple<Boolean?, Boolean?, Boolean?> {
-            val tab = _tabs.value.firstOrNull { it.id == tabId }
-            return Triple(tab?.siteJsAllowed, tab?.siteCookiesAllowed, tab?.siteAdBlockEnabled)
+            return tabOverridesCache[tabId] ?: noTabOverrides
         }
 
         override fun isHttpOnceAllowed(url: String): Boolean {
@@ -601,28 +639,208 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             return true
         }
 
+        override fun isBatterySaverActive(): Boolean = _isBatterySaverActive.value
+
         override fun consumeCacheBypass(tabId: String): Boolean =
             cacheBypassReloadTabs.remove(tabId)
     }
 
-    init {
-        refreshNetworkStatus()
-        BrowserWorkerPool.ensureNotificationChannel(application)
-        viewModelScope.launch {
-            settings.collect { cfg ->
-                webViewPool.applySettingsAll(cfg, _tabs.value, _activeTabId.value)
-                pruneExpiredTabs(cfg.tabAutoDeleteId)
+    val geckoCallbacks: GeckoViewPool.Callbacks = object : GeckoViewPool.Callbacks {
+        override fun onPageStarted(tabId: String, url: String) = webCallbacks.onPageStarted(tabId, url)
+
+        override fun onPageFinished(
+            tabId: String,
+            url: String,
+            title: String,
+            canBack: Boolean,
+            canForward: Boolean
+        ) = webCallbacks.onPageFinished(tabId, url, title, canBack, canForward)
+
+        override fun onProgressChanged(tabId: String, progress: Int) = webCallbacks.onProgressChanged(tabId, progress)
+
+        override fun onTitleChanged(tabId: String, title: String) = webCallbacks.onTitleChanged(tabId, title)
+
+        override fun onNavStateChanged(tabId: String, canBack: Boolean, canForward: Boolean) =
+            webCallbacks.onNavStateChanged(tabId, canBack, canForward)
+
+        override fun onPageError(tabId: String, error: PageErrorState) = webCallbacks.onPageError(tabId, error)
+
+        override fun onTrackerBlocked(tabId: String) = webCallbacks.onTrackerBlocked(tabId)
+
+        override fun onOpenNewTab(url: String, isPrivate: Boolean) = webCallbacks.onOpenNewTab(url, isPrivate)
+
+        override fun onPopupBlocked(tabId: String) = webCallbacks.onPopupBlocked(tabId)
+
+        override fun onContextLongPress(target: ContextPanelTarget) = webCallbacks.onContextLongPress(target)
+
+        override fun onDownload(url: String, contentDisposition: String, mimeType: String, contentLength: Long) {
+            requestDownload(url, contentDisposition, mimeType, contentLength)
+        }
+
+        override fun onFullscreenChanged(tabId: String, fullScreen: Boolean) {
+            if (!fullScreen) hideFullscreenView()
+        }
+
+        override fun onRendererCrash(tabId: String) {
+            geckoPool.remove(tabId)
+            updateTab(tabId) {
+                it.copy(
+                    isLoading = false,
+                    errorState = PageErrorState(
+                        kind = PageErrorKind.RENDERER_CRASH,
+                        failedUrl = it.url
+                    )
+                )
             }
         }
+
+        override fun onRequestPermission(
+            host: String,
+            permissionType: String,
+            label: String,
+            onDecision: (allow: Boolean, remember: Boolean) -> Unit
+        ) {
+            _pendingPermissionPrompt.value = PendingPermissionPrompt(
+                host = host,
+                permissionType = permissionType,
+                label = label
+            ) { allow, remember ->
+                _pendingPermissionPrompt.value = null
+                if (remember) {
+                    viewModelScope.launch {
+                        repository.setSitePermission(host, permissionType, allow)
+                    }
+                }
+                onDecision(allow, remember)
+            }
+        }
+
+        override fun onRequestAndroidPermissions(permissions: Array<String>, onResult: (Boolean) -> Unit) {
+            requestRuntimePermissionsIfNeeded(permissions) { map ->
+                onResult(map.values.all { it })
+            }
+        }
+
+        override fun onJsDialog(
+            tabId: String,
+            kind: WebJsDialogKind,
+            url: String,
+            message: String,
+            defaultValue: String,
+            onComplete: (confirmed: Boolean, input: String?) -> Unit
+        ) {
+            cancelPendingJsDialog()
+            pendingGeckoJsCallback = onComplete
+            _jsDialog.value = WebJsDialogState(
+                tabId = tabId,
+                kind = kind,
+                originHost = UrlHelper.displayHost(url),
+                message = message,
+                defaultValue = defaultValue
+            )
+        }
+
+        override fun getTabOverrides(tabId: String): Triple<Boolean?, Boolean?, Boolean?> =
+            webCallbacks.getTabOverrides(tabId)
+
+        override fun isHttpOnceAllowed(url: String): Boolean = webCallbacks.isHttpOnceAllowed(url)
+
+        override fun isBatterySaverActive(): Boolean = _isBatterySaverActive.value
+    }
+
+    private data class WebEngineKey(
+        val browserEngine: String,
+        val javaScriptEnabled: Boolean,
+        val jsPolicy: String,
+        val acceptCookies: Boolean,
+        val thirdPartyCookies: Boolean,
+        val httpsOnlyMode: Boolean,
+        val blockPopups: Boolean,
+        val blockAutoplay: Boolean,
+        val adBlockerEnabled: Boolean,
+        val trackerShield: Boolean,
+        val offlineFirstMode: Boolean,
+        val textZoomPercent: Int,
+        val algorithmDarkening: Boolean,
+        val maxLiveWorkers: Int,
+        val resourceGuardEnabled: Boolean,
+        val offscreenPreRaster: Boolean,
+        val liteDataSaver: Boolean,
+        val grayscaleMode: Boolean,
+        val batterySaverMode: String
+    ) {
+        companion object {
+            fun from(s: BrowserSettings) = WebEngineKey(
+                s.browserEngine, s.javaScriptEnabled, s.jsPolicy, s.acceptCookies, s.thirdPartyCookies,
+                s.httpsOnlyMode, s.blockPopups, s.blockAutoplay, s.adBlockerEnabled,
+                s.trackerShield, s.offlineFirstMode, s.textZoomPercent, s.algorithmDarkening,
+                s.maxLiveWorkers, s.resourceGuardEnabled, s.offscreenPreRaster,
+                s.liteDataSaver, s.grayscaleMode, s.batterySaverMode
+            )
+        }
+    }
+
+    init {
+        refreshNetworkStatus()
+        refreshPowerSaveMode()
+        refreshDefaultBrowserState()
+        BrowserWorkerPool.ensureNotificationChannel(application)
+        viewModelScope.launch {
+            var lastEngineKey: WebEngineKey? = null
+            var lastAutoDelete: String? = null
+            settings.collect { cfg ->
+                val prevSaver = _isBatterySaverActive.value
+                recomputeBatterySaver(cfg)
+                val engineKey = WebEngineKey.from(cfg)
+                if (engineKey != lastEngineKey || prevSaver != _isBatterySaverActive.value) {
+                    lastEngineKey = engineKey
+                    webViewPool.applySettingsAll(
+                        settings = cfg,
+                        tabs = _tabs.value,
+                        activeTabId = _activeTabId.value,
+                        isBatterySaverActive = _isBatterySaverActive.value
+                    )
+                    geckoPool.applySettingsAll(
+                        settings = cfg,
+                        tabs = _tabs.value,
+                        activeTabId = _activeTabId.value,
+                        isBatterySaverActive = _isBatterySaverActive.value
+                    )
+                }
+                if (cfg.tabAutoDeleteId != lastAutoDelete) {
+                    lastAutoDelete = cfg.tabAutoDeleteId
+                    pruneExpiredTabs(cfg.tabAutoDeleteId)
+                }
+            }
+        }
+    }
+
+    fun switchEngine(engine: BrowserEngine) {
+        if (settings.value.browserEngine == engine.id) return
+        updateSettings { it.copy(browserEngine = engine.id) }
+        val active = activeTab()
+        if (!UrlHelper.isInternalUrl(active.url)) {
+            updateTab(active.id) {
+                it.copy(isLoading = true, progress = 12, errorState = PageErrorState())
+            }
+        }
+        emitSnackbar(
+            if (engine == BrowserEngine.GECKOVIEW) "Switched to GeckoView 144 (Firefox)"
+            else "Switched to Android WebView"
+        )
     }
 
     fun confirmJsDialog(promptValue: String?) {
         val promptRes = pendingJsPromptResult
         val stdRes = pendingJsResult
+        val geckoCb = pendingGeckoJsCallback
         pendingJsPromptResult = null
         pendingJsResult = null
+        pendingGeckoJsCallback = null
         _jsDialog.value = null
-        if (promptRes != null) {
+        if (geckoCb != null) {
+            geckoCb(true, promptValue)
+        } else if (promptRes != null) {
             runCatching { promptRes.confirm(promptValue.orEmpty()) }
         } else if (stdRes != null) {
             runCatching { stdRes.confirm() }
@@ -632,9 +850,12 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun cancelPendingJsDialog() {
         val promptRes = pendingJsPromptResult
         val stdRes = pendingJsResult
+        val geckoCb = pendingGeckoJsCallback
         pendingJsPromptResult = null
         pendingJsResult = null
+        pendingGeckoJsCallback = null
         _jsDialog.value = null
+        if (geckoCb != null) geckoCb(false, null)
         if (promptRes != null) runCatching { promptRes.cancel() }
         if (stdRes != null) runCatching { stdRes.cancel() }
     }
@@ -649,17 +870,90 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _isOnline.value = MobcobWebViewFactory.isNetworkOnline(getApplication())
     }
 
+    fun refreshPowerSaveMode() {
+        val pm = getApplication<Application>().getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val osSaver = pm?.isPowerSaveMode == true
+        _isOsPowerSaveMode.value = osSaver
+        val prev = _isBatterySaverActive.value
+        recomputeBatterySaver(settings.value)
+        if (prev != _isBatterySaverActive.value) {
+            webViewPool.applySettingsAll(
+                settings = settings.value,
+                tabs = _tabs.value,
+                activeTabId = _activeTabId.value,
+                isBatterySaverActive = _isBatterySaverActive.value
+            )
+            geckoPool.applySettingsAll(
+                settings = settings.value,
+                tabs = _tabs.value,
+                activeTabId = _activeTabId.value,
+                isBatterySaverActive = _isBatterySaverActive.value
+            )
+        }
+    }
+
+    private fun recomputeBatterySaver(cfg: BrowserSettings) {
+        _isBatterySaverActive.value = when (cfg.batterySaverMode) {
+            BatterySaverMode.ON.id -> true
+            BatterySaverMode.OFF.id -> false
+            else -> _isOsPowerSaveMode.value
+        }
+    }
+
+    fun refreshDefaultBrowserState() {
+        _isDefaultBrowser.value = com.example.engine.ExternalAppRouter.isDefaultBrowser(getApplication())
+    }
+
+    fun refreshMemoryTelemetry() {
+        val cfg = settings.value
+        _memoryTelemetry.value = com.example.engine.DistributedMemoryManager.readSnapshot(
+            context = getApplication(),
+            requestedPerTabMb = cfg.perTabRamLimitMb,
+            liveTabWorkers = activeWorkerCount().coerceAtLeast(1),
+            maxParallelWorkers = com.example.engine.DistributedMemoryManager.maxParallelWorkersForDevice()
+        )
+    }
+
+    fun onSystemTrimMemory(level: Int) {
+        val aggressive = com.example.engine.DistributedMemoryManager.shouldAggressivelyTrim(level)
+        webViewPool.trimForMemoryPressure(_activeTabId.value, aggressive = aggressive)
+        geckoPool.trimForMemoryPressure(_activeTabId.value, aggressive = aggressive)
+        refreshMemoryTelemetry()
+    }
+
     fun activeTab(): BrowserTab {
         val id = _activeTabId.value
         return _tabs.value.firstOrNull { it.id == id } ?: _tabs.value.first()
     }
 
     fun updateTab(tabId: String, transform: (BrowserTab) -> BrowserTab) {
-        _tabs.update { list -> list.map { if (it.id == tabId) transform(it) else it } }
+        _tabs.update { list ->
+            val idx = list.indexOfFirst { it.id == tabId }
+            if (idx == -1) return@update list
+            val existing = list[idx]
+            val updated = transform(existing)
+            if (updated === existing || updated == existing) return@update list
+            if (updated.siteJsAllowed != null || updated.siteCookiesAllowed != null || updated.siteAdBlockEnabled != null) {
+                tabOverridesCache[tabId] = Triple(updated.siteJsAllowed, updated.siteCookiesAllowed, updated.siteAdBlockEnabled)
+            } else {
+                tabOverridesCache.remove(tabId)
+            }
+            list.toMutableList().apply { this[idx] = updated }
+        }
     }
 
     fun setOverlay(overlay: ActiveOverlay) {
-        if (overlay == ActiveOverlay.Tabs) captureActiveTabThumbnail()
+        if (overlay == ActiveOverlay.Tabs) captureActiveTabThumbnailAsync()
+        if (overlay == ActiveOverlay.DevTools) {
+            synchronized(consoleBuffer) {
+                _consoleLogs.value = consoleBuffer.toList()
+            }
+        }
+        if (overlay == ActiveOverlay.Settings) {
+            refreshDefaultBrowserState()
+            refreshPowerSaveMode()
+            refreshMemoryTelemetry()
+        }
         if (overlay == ActiveOverlay.Diagnostics) runWebApiDiagnostics()
         _activeOverlay.value = overlay
     }
@@ -874,7 +1168,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 return
             }
             MOBCOB_HOME_URL -> {
-                captureActiveTabThumbnail()
+                captureActiveTabThumbnailAsync()
                 updateTab(targetTabId) {
                     it.copy(
                         url = MOBCOB_HOME_URL,
@@ -919,7 +1213,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             )
         }
         _activeOverlay.value = ActiveOverlay.None
-        webViewPool.get(targetTabId)?.loadUrl(url)
+        if (isGeckoEngine()) {
+            geckoPool.loadUrl(targetTabId, url)
+        } else {
+            webViewPool.get(targetTabId)?.loadUrl(url)
+        }
     }
 
     fun createNewTab(
@@ -966,11 +1264,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         clearTransientWebUi()
-        captureActiveTabThumbnail()
+        captureActiveTabThumbnailAsync()
         updateTab(tabId) { it.copy(lastUpdated = System.currentTimeMillis()) }
         _activeTabId.value = tabId
         _isFindActive.value = false
         _activeOverlay.value = ActiveOverlay.None
+        com.example.engine.DistributedMemoryManager.touchTab(tabId)
+        webViewPool.updateActivePriority(tabId)
+        geckoPool.updateActiveTab(tabId)
+        _tabs.value.firstOrNull { it.id == tabId }?.let { next ->
+            val host = UrlHelper.extractHost(next.url)
+            val allowed = (next.siteCookiesAllowed ?: settings.value.acceptCookies) &&
+                !com.example.engine.WebPlatformBridge.isCookieBlockedForHost(host)
+            runCatching {
+                android.webkit.CookieManager.getInstance().setAcceptCookie(allowed)
+            }
+        }
     }
 
     fun switchAdjacentTab(delta: Int) {
@@ -1020,9 +1329,16 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _isReaderLoading.value = true
         _readerArticle.value = null
         _activeOverlay.value = ActiveOverlay.Reader
-        webViewPool.extractReaderArticle(tab.id) { article ->
-            _readerArticle.value = article
-            _isReaderLoading.value = false
+        if (isGeckoEngine()) {
+            geckoPool.extractReaderArticle(tab.id) { article ->
+                _readerArticle.value = article
+                _isReaderLoading.value = false
+            }
+        } else {
+            webViewPool.extractReaderArticle(tab.id) { article ->
+                _readerArticle.value = article
+                _isReaderLoading.value = false
+            }
         }
     }
 
@@ -1137,6 +1453,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         webViewPool.clearCookies()
         webViewPool.clearCacheAndFormData()
         webViewPool.clearWebStorage()
+        geckoPool.clearCookies()
+        geckoPool.clearCache()
+        geckoPool.clearWebStorage()
         closeAllTabs(privateOnly = false)
         _isFindActive.value = false
     }
@@ -1148,7 +1467,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val activeId = _activeTabId.value
         val toDrop = _tabs.value.filter { !it.isPinned && it.id != activeId && (now - it.lastUpdated) > maxAge }
         if (toDrop.isEmpty()) return
-        toDrop.forEach { webViewPool.remove(it.id) }
+        toDrop.forEach {
+            tabOverridesCache.remove(it.id)
+            webViewPool.remove(it.id)
+            geckoPool.remove(it.id)
+        }
         val dropIds = toDrop.map { it.id }.toSet()
         _tabs.update { list -> list.filterNot { it.id in dropIds } }
     }
@@ -1161,7 +1484,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             if (recentlyClosedStack.size > 10) recentlyClosedStack.removeFirst()
         }
         clearTransientWebUi(tabId)
+        tabOverridesCache.remove(tabId)
         webViewPool.remove(tabId)
+        geckoPool.remove(tabId)
 
         val remaining = list.filterNot { it.id == tabId }
         if (remaining.isEmpty()) {
@@ -1179,6 +1504,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun reopenLastClosedTab() {
         val restored = recentlyClosedStack.removeLastOrNull() ?: return
         val newTab = restored.copy(id = UUID.randomUUID().toString(), lastUpdated = System.currentTimeMillis())
+        if (newTab.siteJsAllowed != null || newTab.siteCookiesAllowed != null || newTab.siteAdBlockEnabled != null) {
+            tabOverridesCache[newTab.id] = Triple(newTab.siteJsAllowed, newTab.siteCookiesAllowed, newTab.siteAdBlockEnabled)
+        }
         _tabs.update { it + newTab }
         _activeTabId.value = newTab.id
         _activeOverlay.value = ActiveOverlay.None
@@ -1193,7 +1521,9 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val restorable = if (!privateOnly) toRemove.filterNot { it.isPrivate } else emptyList()
         toRemove.forEach {
             clearTransientWebUi(it.id)
+            tabOverridesCache.remove(it.id)
             webViewPool.remove(it.id)
+            geckoPool.remove(it.id)
         }
         if (keep.isEmpty()) {
             val fresh = BrowserTab(url = MOBCOB_HOME_URL, title = "Start Page")
@@ -1223,8 +1553,30 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         updateTab(tabId) { it.copy(thumbnail = bmp) }
     }
 
+    fun captureActiveTabThumbnailAsync() {
+        val tabId = _activeTabId.value
+        val tab = _tabs.value.firstOrNull { it.id == tabId } ?: return
+        if (tab.url == MOBCOB_HOME_URL) return
+        val onDone: (android.graphics.Bitmap?) -> Unit = { bmp ->
+            if (bmp != null) {
+                updateTab(tabId) { it.copy(thumbnail = bmp) }
+            }
+        }
+        if (isGeckoEngine()) geckoPool.captureThumbnailAsync(tabId, onDone)
+        else webViewPool.captureThumbnailAsync(tabId, onDone)
+    }
+
     fun goBack() {
         val tab = activeTab()
+        if (isGeckoEngine()) {
+            if (geckoPool.canGoBack(tab.id)) {
+                updateTab(tab.id) { it.copy(errorState = PageErrorState()) }
+                geckoPool.goBack(tab.id)
+            } else if (tab.url != MOBCOB_HOME_URL) {
+                navigateToUrl(MOBCOB_HOME_URL, tab.id)
+            }
+            return
+        }
         val view = webViewPool.get(tab.id)
         if (view != null && view.canGoBack()) {
             updateTab(tab.id) { it.copy(errorState = PageErrorState()) }
@@ -1235,9 +1587,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun goForward() {
-        val view = webViewPool.get(activeTab().id)
+        val tab = activeTab()
+        if (isGeckoEngine()) {
+            if (geckoPool.canGoForward(tab.id)) {
+                updateTab(tab.id) { it.copy(errorState = PageErrorState()) }
+                geckoPool.goForward(tab.id)
+            }
+            return
+        }
+        val view = webViewPool.get(tab.id)
         if (view != null && view.canGoForward()) {
-            updateTab(activeTab().id) { it.copy(errorState = PageErrorState()) }
+            updateTab(tab.id) { it.copy(errorState = PageErrorState()) }
             view.goForward()
         }
     }
@@ -1245,6 +1605,42 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun reloadOrStop() {
         val tab = activeTab()
         if (tab.url == MOBCOB_HOME_URL || tab.url == MOBCOB_PYTHON_URL) return
+        if (isGeckoEngine()) {
+            if (tab.errorState.kind != PageErrorKind.NONE) {
+                refreshNetworkStatus()
+                val targetUrl = tab.errorState.failedUrl.ifBlank { tab.url }
+                if (targetUrl.isBlank()) {
+                    navigateToUrl(MOBCOB_HOME_URL, tab.id)
+                    return
+                }
+                val cfg = settings.value
+                if (cfg.httpsOnlyMode && UrlHelper.isInsecureHttp(targetUrl) && targetUrl !in httpOnceAllowlist) {
+                    navigateToUrl(targetUrl, tab.id)
+                    return
+                }
+                loadHadErrorTabs[tab.id] = false
+                updateTab(tab.id) {
+                    it.copy(
+                        url = targetUrl,
+                        isLoading = true,
+                        progress = 12,
+                        errorState = it.errorState.copy(isRetrying = true)
+                    )
+                }
+                geckoPool.loadUrl(tab.id, targetUrl)
+                return
+            }
+            if (tab.isLoading) {
+                geckoPool.stop(tab.id)
+                updateTab(tab.id) { it.copy(isLoading = false) }
+            } else {
+                refreshNetworkStatus()
+                loadHadErrorTabs[tab.id] = false
+                updateTab(tab.id) { it.copy(errorState = PageErrorState(), isLoading = true, progress = 12) }
+                geckoPool.reload(tab.id, bypassCache = false)
+            }
+            return
+        }
         val view = webViewPool.get(tab.id)
         if (view == null) {
             updateTab(tab.id) { it.copy(errorState = PageErrorState(), isLoading = true) }
@@ -1293,7 +1689,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     // --- Per-Site Controls from URL Bar SiteInfoSheet ---
     fun getActiveCertificateInfo(): SiteCertificateInfo {
         val tab = activeTab()
-        return webViewPool.getCertificateInfo(tab.id, tab.url)
+        return if (isGeckoEngine()) geckoPool.getCertificateInfo(tab.id, tab.url)
+        else webViewPool.getCertificateInfo(tab.id, tab.url)
     }
 
     fun effectiveJsForTab(tab: BrowserTab): Boolean {
@@ -1309,39 +1706,57 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun toggleTabSiteJs(enabled: Boolean) {
         val tab = activeTab()
         updateTab(tab.id) { it.copy(siteJsAllowed = enabled) }
-        webViewPool.get(tab.id)?.let { wv ->
-            MobcobWebViewFactory.applySettings(
-                wv, settings.value, tab.isPrivate, tab.isDesktopMode,
-                siteJsAllowed = enabled, siteCookiesAllowed = tab.siteCookiesAllowed
-            )
-            wv.reload()
+        if (isGeckoEngine()) {
+            geckoPool.setJsEnabled(tab.id, enabled)
+        } else {
+            webViewPool.get(tab.id)?.let { wv ->
+                MobcobWebViewFactory.applySettings(
+                    wv, settings.value, tab.isPrivate, tab.isDesktopMode,
+                    siteJsAllowed = enabled, siteCookiesAllowed = tab.siteCookiesAllowed
+                )
+                wv.reload()
+            }
         }
         emitSnackbar(if (enabled) "JavaScript allowed for this tab" else "JavaScript blocked for this tab")
     }
 
     fun toggleTabSiteCookies(enabled: Boolean) {
         val tab = activeTab()
+        val host = UrlHelper.extractHost(tab.url)
+        com.example.engine.WebPlatformBridge.setHostCookieBlocked(host, tab.url, blocked = !enabled)
         updateTab(tab.id) { it.copy(siteCookiesAllowed = enabled) }
-        webViewPool.get(tab.id)?.let { wv ->
-            MobcobWebViewFactory.applySettings(
-                wv, settings.value, tab.isPrivate, tab.isDesktopMode,
-                siteJsAllowed = tab.siteJsAllowed, siteCookiesAllowed = enabled
-            )
-            wv.reload()
+        if (isGeckoEngine()) {
+            if (!enabled) geckoPool.clearHostCookies(tab.id, tab.url)
+            geckoPool.reload(tab.id, bypassCache = true)
+        } else {
+            webViewPool.get(tab.id)?.let { wv ->
+                MobcobWebViewFactory.applySettings(
+                    wv, settings.value, tab.isPrivate, tab.isDesktopMode,
+                    siteJsAllowed = tab.siteJsAllowed,
+                    siteCookiesAllowed = enabled,
+                    isBatterySaverActive = _isBatterySaverActive.value
+                )
+                if (!enabled) {
+                    wv.evaluateJavascript(com.example.engine.WebPlatformBridge.COOKIE_BLOCK_JS, null)
+                }
+                wv.reload()
+            }
         }
-        emitSnackbar(if (enabled) "Cookies enabled for this tab" else "Cookies blocked for this tab")
+        emitSnackbar(if (enabled) "Cookies enabled for this site" else "Cookies blocked & cleared for this site")
     }
 
     fun toggleTabSiteAdBlock(enabled: Boolean) {
         val tab = activeTab()
         updateTab(tab.id) { it.copy(siteAdBlockEnabled = enabled) }
-        webViewPool.get(tab.id)?.reload()
+        if (isGeckoEngine()) geckoPool.setTrackingProtection(tab.id, enabled)
+        else webViewPool.get(tab.id)?.reload()
         emitSnackbar(if (enabled) "Ad & tracker blocker enabled" else "Ad blocker paused for this tab")
     }
 
     fun clearActiveSiteData() {
         val tab = activeTab()
         webViewPool.clearSiteStorage(tab.url)
+        geckoPool.clearSiteStorage(tab.url)
         emitSnackbar("Site data cleared")
     }
 
@@ -1349,6 +1764,31 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val tab = activeTab()
         val next = !tab.isDesktopMode
         updateTab(tab.id) { it.copy(isDesktopMode = next) }
+        if (isGeckoEngine()) {
+            val curUrl = tab.url
+            if (!next && curUrl.contains("app=desktop", ignoreCase = true)) {
+                val cleaned = runCatching {
+                    val uri = Uri.parse(curUrl)
+                    val builder = uri.buildUpon().clearQuery()
+                    uri.queryParameterNames.forEach { key ->
+                        if (!key.equals("app", ignoreCase = true) &&
+                            !key.equals("persist_app", ignoreCase = true)
+                        ) {
+                            uri.getQueryParameters(key).forEach { value ->
+                                builder.appendQueryParameter(key, value)
+                            }
+                        }
+                    }
+                    builder.build().toString()
+                }.getOrDefault(curUrl)
+                geckoPool.setDesktopMode(tab.id, false)
+                geckoPool.loadUrl(tab.id, cleaned)
+            } else {
+                geckoPool.setDesktopMode(tab.id, next)
+            }
+            emitSnackbar(if (next) "Desktop site enabled" else "Mobile site enabled")
+            return
+        }
         webViewPool.get(tab.id)?.let { view ->
             cacheBypassReloadTabs.add(tab.id)
             MobcobWebViewFactory.applySettings(
@@ -1932,12 +2372,21 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _findQuery.value = ""
         _findMatchIndex.value = 0
         _findMatchTotal.value = 0
-        webViewPool.clearMatches(activeTab().id)
+        if (isGeckoEngine()) geckoPool.clearMatches(activeTab().id)
+        else webViewPool.clearMatches(activeTab().id)
     }
 
     fun updateFindQuery(query: String) {
         _findQuery.value = query
-        val view = webViewPool.get(activeTab().id) ?: return
+        val tabId = activeTab().id
+        if (isGeckoEngine()) {
+            geckoPool.findInPage(tabId, query) { idx, total ->
+                _findMatchIndex.value = idx
+                _findMatchTotal.value = total
+            }
+            return
+        }
+        val view = webViewPool.get(tabId) ?: return
         view.setFindListener { activeMatchOrdinal, numberOfMatches, _ ->
             _findMatchIndex.value = if (numberOfMatches > 0) activeMatchOrdinal + 1 else 0
             _findMatchTotal.value = numberOfMatches
@@ -1951,7 +2400,17 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun findNext(forward: Boolean) = webViewPool.findNext(activeTab().id, forward)
+    fun findNext(forward: Boolean) {
+        val tabId = activeTab().id
+        if (isGeckoEngine()) {
+            geckoPool.findNext(tabId, forward) { idx, total ->
+                _findMatchIndex.value = idx
+                _findMatchTotal.value = total
+            }
+        } else {
+            webViewPool.findNext(tabId, forward)
+        }
+    }
 
     // --- Fullscreen ---
     fun hideFullscreenView() {
@@ -2119,9 +2578,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         permissions: Boolean,
         archives: Boolean
     ) {
-        if (cookies) webViewPool.clearCookies()
-        if (cache) webViewPool.clearCacheAndFormData()
-        if (webStorage) webViewPool.clearWebStorage()
+        if (cookies) {
+            webViewPool.clearCookies()
+            geckoPool.clearCookies()
+        }
+        if (cache) {
+            webViewPool.clearCacheAndFormData()
+            geckoPool.clearCache()
+        }
+        if (webStorage) {
+            webViewPool.clearWebStorage()
+            geckoPool.clearWebStorage()
+        }
         viewModelScope.launch {
             if (historyItems) repository.clearAllHistory()
             if (permissions) repository.clearAllSitePermissions()
@@ -2134,12 +2602,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         _isRunningDiagnostics.value = true
         val tab = activeTab()
         val liveTabId = if (UrlHelper.isInternalUrl(tab.url)) null else tab.id
-        webViewPool.runDiagnostics(liveTabId, getApplication()) { json ->
+        val onDone: (String) -> Unit = { json ->
             val report = MobcobWebViewFactory.parseDiagnosticsReport(json)
             _diagnosticsReport.value = report
             _diagnostics.value = report.apiItems
             _isRunningDiagnostics.value = false
         }
+        if (isGeckoEngine()) geckoPool.runDiagnostics(liveTabId, onDone)
+        else webViewPool.runDiagnostics(liveTabId, getApplication(), onDone)
     }
 
     fun updatePythonCode(code: String) {
@@ -2164,7 +2634,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         _activeOverlay.value = ActiveOverlay.None
         _pageAudio.value = PageAudioState(isVisible = true, isLoading = true, title = tab.title, url = tab.url)
-        webViewPool.extractPageSpeechText(tab.id) { title, url, text ->
+        val onSpeech: (String, String, String) -> Unit = { title, url, text ->
             val safeText = text.trim()
             if (safeText.isBlank()) {
                 _pageAudio.value = PageAudioState(
@@ -2188,6 +2658,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                 pageAudioEngine.speak(safeText, spd)
             }
         }
+        if (isGeckoEngine()) geckoPool.extractPageSpeechText(tab.id, onSpeech)
+        else webViewPool.extractPageSpeechText(tab.id, onSpeech)
     }
 
     fun togglePageAudioPlay() {
@@ -2210,8 +2682,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun readSelectedTextFromActiveWebView() {
         val tab = activeTab()
+        if (UrlHelper.isInternalUrl(tab.url)) {
+            emitSnackbar("Select text on a webpage to read aloud")
+            return
+        }
+        if (isGeckoEngine()) {
+            geckoPool.readSelectedText(tab.id) { text ->
+                val clean = text.trim()
+                if (clean.isBlank()) emitSnackbar("No text selected")
+                else readSelectedTextAloud(clean)
+            }
+            return
+        }
         val wv = webViewPool.get(tab.id)
-        if (wv == null || UrlHelper.isInternalUrl(tab.url)) {
+        if (wv == null) {
             emitSnackbar("Select text on a webpage to read aloud")
             return
         }
@@ -2292,18 +2776,36 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
     fun importCustomWallpaper(uri: Uri, isVideo: Boolean, onImported: () -> Unit = {}) {
         viewModelScope.launch {
             val app = getApplication<Application>()
-            val ext = if (isVideo) "mp4" else "jpg"
-            val targetFile = File(app.filesDir, "wallpaper_custom_${System.currentTimeMillis()}.$ext")
-            val copied = runCatching {
-                // Clean up older custom wallpaper files to save storage
-                app.filesDir.listFiles()?.filter { it.name.startsWith("wallpaper_custom_") }?.forEach { it.delete() }
-                app.contentResolver.openInputStream(uri)?.use { inp ->
-                    targetFile.outputStream().use { out -> inp.copyTo(out) }
-                }
-                targetFile.exists() && targetFile.length() > 0L
-            }.getOrDefault(false)
+            val targetFile = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                runCatching {
+                    val mime = app.contentResolver.getType(uri).orEmpty().lowercase()
+                    val ext = when {
+                        mime.contains("webm") -> "webm"
+                        mime.contains("mkv") || mime.contains("matroska") -> "mkv"
+                        mime.contains("png") -> "png"
+                        mime.contains("webp") -> "webp"
+                        isVideo -> "mp4"
+                        else -> "jpg"
+                    }
+                    val dest = File(app.filesDir, "wallpaper_custom_${System.currentTimeMillis()}.$ext")
+                    val input = app.contentResolver.openInputStream(uri) ?: return@runCatching null
+                    input.use { inp ->
+                        dest.outputStream().use { out -> inp.copyTo(out) }
+                    }
+                    if (dest.exists() && dest.length() > 0L) {
+                        // Delete old wallpapers only AFTER the new copy succeeds
+                        app.filesDir.listFiles()
+                            ?.filter { it.name.startsWith("wallpaper_custom_") && it.absolutePath != dest.absolutePath }
+                            ?.forEach { it.delete() }
+                        dest
+                    } else {
+                        dest.delete()
+                        null
+                    }
+                }.getOrNull()
+            }
 
-            if (copied) {
+            if (targetFile != null) {
                 repository.updateSettings {
                     it.copy(
                         homepageWallpaper = if (isVideo) HomepageWallpaper.CUSTOM_VIDEO.id else HomepageWallpaper.CUSTOM_IMAGE.id,
@@ -2334,6 +2836,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
+    fun updateWallpaperGradient(
+        startHex: Long,
+        endHex: Long,
+        angle: Float = settings.value.wallpaperGradientAngle,
+        selectAsWallpaper: Boolean = false
+    ) {
+        updateSettings {
+            it.copy(
+                homepageWallpaper = if (selectAsWallpaper) HomepageWallpaper.CUSTOM_GRADIENT.id else it.homepageWallpaper,
+                wallpaperGradientStartHex = startHex,
+                wallpaperGradientEndHex = endHex,
+                wallpaperGradientAngle = angle.coerceIn(0f, 360f)
+            )
+        }
+    }
+
     // --- Built-in Developer Tools & Storage Inspection ---
     fun openDevTools() {
         _activeOverlay.value = ActiveOverlay.DevTools
@@ -2349,19 +2867,25 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             return
         }
         _isDevToolsLoading.value = true
-        webViewPool.inspectDom(tab.id) { raw ->
-            _domNodes.value = parseDomNodes(raw)
-        }
-        webViewPool.inspectStorage(tab.id) { raw ->
-            _storageItems.value = parseStorageItems(raw)
-        }
-        webViewPool.inspectPerf(tab.id) { raw ->
-            _perfSnapshot.value = parsePerfSnapshot(raw)
-            _isDevToolsLoading.value = false
+        if (isGeckoEngine()) {
+            geckoPool.inspectDom(tab.id) { raw -> _domNodes.value = parseDomNodes(raw) }
+            geckoPool.inspectStorage(tab.id) { raw -> _storageItems.value = parseStorageItems(raw) }
+            geckoPool.inspectPerf(tab.id) { raw ->
+                _perfSnapshot.value = parsePerfSnapshot(raw)
+                _isDevToolsLoading.value = false
+            }
+        } else {
+            webViewPool.inspectDom(tab.id) { raw -> _domNodes.value = parseDomNodes(raw) }
+            webViewPool.inspectStorage(tab.id) { raw -> _storageItems.value = parseStorageItems(raw) }
+            webViewPool.inspectPerf(tab.id) { raw ->
+                _perfSnapshot.value = parsePerfSnapshot(raw)
+                _isDevToolsLoading.value = false
+            }
         }
     }
 
     fun clearConsoleLogs() {
+        synchronized(consoleBuffer) { consoleBuffer.clear() }
         _consoleLogs.value = emptyList()
     }
 
@@ -2378,38 +2902,43 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             }
             return
         }
-        webViewPool.evaluateJs(tab.id, expr) { result ->
+        val onEval: (String) -> Unit = { result ->
             val lvl = if (result.startsWith("Error:")) "ERROR" else "INFO"
             _consoleLogs.update {
                 (listOf(ConsoleLogEntry(level = lvl, message = result)) + it).take(150)
             }
         }
+        if (isGeckoEngine()) geckoPool.evaluateJs(tab.id, expr, onEval)
+        else webViewPool.evaluateJs(tab.id, expr, onEval)
     }
 
     fun highlightDomSelector(selector: String) {
         val tab = activeTab()
         if (UrlHelper.isInternalUrl(tab.url)) return
-        webViewPool.highlightDomSelector(tab.id, selector) { msg ->
-            emitSnackbar(msg)
-        }
+        if (isGeckoEngine()) geckoPool.highlightDomSelector(tab.id, selector) { msg -> emitSnackbar(msg) }
+        else webViewPool.highlightDomSelector(tab.id, selector) { msg -> emitSnackbar(msg) }
     }
 
     fun upsertStorageEntry(scope: String, key: String, value: String) {
         val k = key.trim()
         if (k.isEmpty()) return
         val tab = activeTab()
-        webViewPool.setStorageKey(tab.id, scope, k, value) {
+        val onDone = {
             refreshDevTools()
             emitSnackbar("Saved $k in $scope")
         }
+        if (isGeckoEngine()) geckoPool.setStorageKey(tab.id, scope, k, value, onDone)
+        else webViewPool.setStorageKey(tab.id, scope, k, value, onDone)
     }
 
     fun deleteStorageEntry(scope: String, key: String) {
         val tab = activeTab()
-        webViewPool.deleteStorageKey(tab.id, scope, key) {
+        val onDone = {
             refreshDevTools()
             emitSnackbar("Removed $key")
         }
+        if (isGeckoEngine()) geckoPool.deleteStorageKey(tab.id, scope, key, onDone)
+        else webViewPool.deleteStorageKey(tab.id, scope, key, onDone)
     }
 
     fun toggleOledDarkMode() {
@@ -2426,7 +2955,8 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     fun controlActiveVideo(action: String, value: Float = 0f, onResult: (String) -> Unit = {}) {
         val tab = activeTab()
-        webViewPool.controlVideo(tab.id, action, value, onResult)
+        if (isGeckoEngine()) geckoPool.controlVideo(tab.id, action, value, onResult)
+        else webViewPool.controlVideo(tab.id, action, value, onResult)
     }
 
     // --- Chrome Quick Page Controls: Zoom, Mute Tab, Smooth Scroll ---
@@ -2445,13 +2975,14 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         val tab = activeTab()
         val nextMuted = !tab.isMuted
         updateTab(tab.id) { it.copy(isMuted = nextMuted) }
-        webViewPool.setPageMuted(tab.id, nextMuted) {
-            emitSnackbar(if (nextMuted) "Page audio muted" else "Page audio unmuted")
-        }
+        val onDone = { emitSnackbar(if (nextMuted) "Page audio muted" else "Page audio unmuted") }
+        if (isGeckoEngine()) geckoPool.setPageMuted(tab.id, nextMuted, onDone)
+        else webViewPool.setPageMuted(tab.id, nextMuted, onDone)
     }
 
     fun scrollPage(toBottom: Boolean) {
-        webViewPool.scrollPage(activeTab().id, toBottom)
+        if (isGeckoEngine()) geckoPool.scrollPage(activeTab().id, toBottom)
+        else webViewPool.scrollPage(activeTab().id, toBottom)
     }
 
     private fun unwrapJsonString(raw: String?): String {
@@ -2517,5 +3048,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         mainHandler.removeCallbacksAndMessages(null)
         pageAudioEngine.release()
         webViewPool.clearAll()
+        geckoPool.clearAll()
     }
 }

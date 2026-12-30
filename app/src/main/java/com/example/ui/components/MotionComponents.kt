@@ -559,4 +559,3 @@ fun GradientActionPill(
         }
     }
 }
-

@@ -154,6 +154,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.ActiveOverlay
+import com.example.data.BrowserEngine
 import com.example.data.JsPolicy
 import com.example.data.MOBCOB_HOME_URL
 import com.example.data.MOBCOB_PYTHON_URL
@@ -247,6 +248,15 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
     val pendingDownloadWarning by viewModel.pendingDownloadWarning.collectAsStateWithLifecycle()
     val dismissedRiskKeys by viewModel.dismissedRiskKeys.collectAsStateWithLifecycle()
     val jsDialog by viewModel.jsDialog.collectAsStateWithLifecycle()
+    val isBatterySaverActive by viewModel.isBatterySaverActive.collectAsStateWithLifecycle()
+    val isOsPowerSaveMode by viewModel.isOsPowerSaveMode.collectAsStateWithLifecycle()
+    val isDefaultBrowser by viewModel.isDefaultBrowser.collectAsStateWithLifecycle()
+    val memoryTelemetry by viewModel.memoryTelemetry.collectAsStateWithLifecycle()
+    val defaultBrowserLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) {
+        viewModel.refreshDefaultBrowserState()
+    }
 
     val activeTab = tabs.firstOrNull { it.id == activeTabId } ?: tabs.first()
     val activeAccount = remember(accounts, settings.activeAccountId) {
@@ -640,48 +650,97 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                         val activeTabPrivateState = rememberUpdatedState(activeTab.isPrivate)
                         val activeTabDesktopState = rememberUpdatedState(activeTab.isDesktopMode)
                         val activeTabUrlState = rememberUpdatedState(activeTab.url)
+                        val activeEngineState = rememberUpdatedState(settings.browserEngine)
                         val liveWebViewPane = remember {
                             movableContentOf<Modifier> { webViewMod ->
                                 val tabId = activeTabIdState.value
                                 val tabPrivate = activeTabPrivateState.value
                                 val tabDesktop = activeTabDesktopState.value
                                 val tabUrl = activeTabUrlState.value
-                                key(tabId) {
-                                    AndroidView(
-                                        factory = { ctx ->
-                                            val wv = viewModel.webViewPool.getOrCreate(
-                                                context = ctx,
-                                                tabId = tabId,
-                                                isPrivate = tabPrivate,
-                                                isDesktop = tabDesktop,
-                                                settingsProvider = { viewModel.settings.value },
-                                                callbacks = viewModel.webCallbacks
-                                            )
-                                            (wv.parent as? ViewGroup)?.removeView(wv)
-                                            wv.layoutParams = FrameLayout.LayoutParams(
-                                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                                ViewGroup.LayoutParams.MATCH_PARENT
-                                            )
-                                            if (wv.url.isNullOrBlank() && tabUrl != MOBCOB_HOME_URL) {
-                                                wv.loadUrl(tabUrl)
-                                            }
-                                            wv
-                                        },
-                                        update = { wv ->
-                                            if (wv.layoutParams?.width != ViewGroup.LayoutParams.MATCH_PARENT ||
-                                                wv.layoutParams?.height != ViewGroup.LayoutParams.MATCH_PARENT
-                                            ) {
+                                val useGecko = activeEngineState.value == BrowserEngine.GECKOVIEW.id
+                                key(tabId, useGecko) {
+                                    if (useGecko) {
+                                        AndroidView(
+                                            factory = { ctx ->
+                                                org.mozilla.geckoview.GeckoView(ctx).apply {
+                                                    layoutParams = FrameLayout.LayoutParams(
+                                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                                    )
+                                                    viewModel.geckoPool.attachToView(
+                                                        geckoView = this,
+                                                        context = ctx,
+                                                        tabId = tabId,
+                                                        isPrivate = tabPrivate,
+                                                        isDesktop = tabDesktop,
+                                                        targetUrl = tabUrl,
+                                                        settingsProvider = { viewModel.settings.value },
+                                                        callbacks = viewModel.geckoCallbacks
+                                                    )
+                                                }
+                                            },
+                                            update = { gv ->
+                                                if (gv.layoutParams?.width != ViewGroup.LayoutParams.MATCH_PARENT ||
+                                                    gv.layoutParams?.height != ViewGroup.LayoutParams.MATCH_PARENT
+                                                ) {
+                                                    gv.layoutParams = FrameLayout.LayoutParams(
+                                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                                    )
+                                                }
+                                                viewModel.geckoPool.attachToView(
+                                                    geckoView = gv,
+                                                    context = gv.context,
+                                                    tabId = tabId,
+                                                    isPrivate = tabPrivate,
+                                                    isDesktop = tabDesktop,
+                                                    targetUrl = tabUrl,
+                                                    settingsProvider = { viewModel.settings.value },
+                                                    callbacks = viewModel.geckoCallbacks
+                                                )
+                                            },
+                                            onRelease = { gv ->
+                                                viewModel.geckoPool.detachFromView(gv)
+                                            },
+                                            modifier = webViewMod
+                                        )
+                                    } else {
+                                        AndroidView(
+                                            factory = { ctx ->
+                                                val wv = viewModel.webViewPool.getOrCreate(
+                                                    context = ctx,
+                                                    tabId = tabId,
+                                                    isPrivate = tabPrivate,
+                                                    isDesktop = tabDesktop,
+                                                    settingsProvider = { viewModel.settings.value },
+                                                    callbacks = viewModel.webCallbacks
+                                                )
+                                                (wv.parent as? ViewGroup)?.removeView(wv)
                                                 wv.layoutParams = FrameLayout.LayoutParams(
                                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                                     ViewGroup.LayoutParams.MATCH_PARENT
                                                 )
-                                            }
-                                            if (wv.url.isNullOrBlank() && tabUrl != MOBCOB_HOME_URL) {
-                                                wv.loadUrl(tabUrl)
-                                            }
-                                        },
-                                        modifier = webViewMod
-                                    )
+                                                if (wv.url.isNullOrBlank() && tabUrl != MOBCOB_HOME_URL) {
+                                                    wv.loadUrl(tabUrl)
+                                                }
+                                                wv
+                                            },
+                                            update = { wv ->
+                                                if (wv.layoutParams?.width != ViewGroup.LayoutParams.MATCH_PARENT ||
+                                                    wv.layoutParams?.height != ViewGroup.LayoutParams.MATCH_PARENT
+                                                ) {
+                                                    wv.layoutParams = FrameLayout.LayoutParams(
+                                                        ViewGroup.LayoutParams.MATCH_PARENT,
+                                                        ViewGroup.LayoutParams.MATCH_PARENT
+                                                    )
+                                                }
+                                                if (wv.url.isNullOrBlank() && tabUrl != MOBCOB_HOME_URL) {
+                                                    wv.loadUrl(tabUrl)
+                                                }
+                                            },
+                                            modifier = webViewMod
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -740,7 +799,8 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                         onAddShortcut = {
                                             startBookmarksWithAdd = true
                                             viewModel.setOverlay(ActiveOverlay.Bookmarks)
-                                        }
+                                        },
+                                        isBatterySaverActive = isBatterySaverActive
                                     )
                                 }
 
@@ -922,6 +982,10 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                 isFullscreen = isSplitFullscreen,
                                 onToggleFullscreen = { isSplitFullscreen = !isSplitFullscreen },
                                 onClose = viewModel::closeOverlay,
+                                canGoBack = activeTab.canGoBack || !UrlHelper.isInternalUrl(activeTab.url),
+                                canGoForward = activeTab.canGoForward,
+                                onBack = viewModel::goBack,
+                                onForward = viewModel::goForward,
                                 modifier = Modifier
                                     .consumeWindowInsets(WindowInsets.statusBars)
                                     .consumeWindowInsets(WindowInsets.navigationBars)
@@ -982,10 +1046,11 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                         isRunning = isRunningDiagnostics,
                                         onRefresh = viewModel::runWebApiDiagnostics,
                                         onDismiss = viewModel::closeOverlay,
-                                        report = diagnosticsReport
+                                        report = diagnosticsReport,
+                                        isGeckoEngine = settings.browserEngine == BrowserEngine.GECKOVIEW.id
                                     )
                                     ActiveOverlay.Docs -> DocsSheet(
-                                        activeWorkers = viewModel.webViewPool.activeCount(),
+                                        activeWorkers = viewModel.activeWorkerCount(),
                                         maxWorkers = settings.maxLiveWorkers,
                                         onOpenDiagnostics = { viewModel.setOverlay(ActiveOverlay.Diagnostics) },
                                         onOpenLicenses = { viewModel.setOverlay(ActiveOverlay.Licenses) },
@@ -997,9 +1062,10 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                         settings = settings,
                                         activeAccountName = activeAccountName,
                                         activeAccountColorHex = activeAccountColorHex,
-                                        activeWorkers = viewModel.webViewPool.activeCount(),
+                                        activeWorkers = viewModel.activeWorkerCount(),
                                         sitePermissions = sitePermissions,
                                         onUpdateSettings = viewModel::updateSettings,
+                                        onSwitchEngine = viewModel::switchEngine,
                                         onPickWallpaperImage = {
                                             wallpaperImagePicker.launch(
                                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -1023,7 +1089,17 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                         onOpenDownloads = { viewModel.setOverlay(ActiveOverlay.DownloadsOffline) },
                                         onOpenAbout = { viewModel.setOverlay(ActiveOverlay.About) },
                                         onOpenDevTools = viewModel::openDevTools,
-                                        onDismiss = viewModel::closeOverlay
+                                        onDismiss = viewModel::closeOverlay,
+                                        isDefaultBrowser = isDefaultBrowser,
+                                        onRequestDefaultBrowser = {
+                                            runCatching {
+                                                defaultBrowserLauncher.launch(ExternalAppRouter.buildDefaultBrowserRoleIntent(context))
+                                            }
+                                        },
+                                        isOsPowerSaveMode = isOsPowerSaveMode,
+                                        isBatterySaverActive = isBatterySaverActive,
+                                        memoryTelemetry = memoryTelemetry,
+                                        onUpdateGradient = viewModel::updateWallpaperGradient
                                     )
                                     ActiveOverlay.Passwords -> PasswordsSheet(
                                         passwords = passwords,
@@ -1255,7 +1331,12 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                 onShare = { shareText(activeTab.url) },
                 onSaveOffline = viewModel::saveCurrentPageOffline,
                 onDismiss = viewModel::closeOverlay,
-                onToggleMute = viewModel::toggleActivePageMute
+                onToggleMute = viewModel::toggleActivePageMute,
+                onOpenInExternalBrowser = {
+                    if (!ExternalAppRouter.openInExternalBrowser(context, activeTab.url)) {
+                        viewModel.emitSnackbar("No other browser installed to open this page")
+                    }
+                }
             )
 
             ActiveOverlay.About -> AboutMobcobDialog(onDismiss = viewModel::closeOverlay)

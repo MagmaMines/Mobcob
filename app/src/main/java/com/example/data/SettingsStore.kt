@@ -72,6 +72,14 @@ class SettingsStore(private val context: Context) {
         val GRAYSCALE_MODE = booleanPreferencesKey("grayscale_mode")
         val SAFETY_ALERTS_ENABLED = booleanPreferencesKey("safety_alerts_enabled")
         val OPEN_LINKS_IN_APPS = booleanPreferencesKey("open_links_in_apps")
+        val WALLPAPER_GRADIENT_START = longPreferencesKey("wallpaper_gradient_start")
+        val WALLPAPER_GRADIENT_END = longPreferencesKey("wallpaper_gradient_end")
+        val WALLPAPER_GRADIENT_ANGLE = androidx.datastore.preferences.core.floatPreferencesKey("wallpaper_gradient_angle")
+        val WALLPAPER_GRADIENT_BLEND_MEDIA = booleanPreferencesKey("wallpaper_gradient_blend_media")
+        val WALLPAPER_APP_WIDE = booleanPreferencesKey("wallpaper_app_wide")
+        val PER_TAB_RAM_LIMIT_MB = intPreferencesKey("per_tab_ram_limit_mb")
+        val BATTERY_SAVER_MODE = stringPreferencesKey("battery_saver_mode")
+        val BROWSER_ENGINE = stringPreferencesKey("browser_engine")
     }
 
     private fun readSettings(prefs: Preferences): BrowserSettings = BrowserSettings(
@@ -137,7 +145,15 @@ class SettingsStore(private val context: Context) {
         oledDarkMode = prefs[Keys.OLED_DARK_MODE] ?: false,
         grayscaleMode = prefs[Keys.GRAYSCALE_MODE] ?: false,
         safetyAlertsEnabled = prefs[Keys.SAFETY_ALERTS_ENABLED] ?: false,
-        openLinksInApps = prefs[Keys.OPEN_LINKS_IN_APPS] ?: true
+        openLinksInApps = prefs[Keys.OPEN_LINKS_IN_APPS] ?: true,
+        wallpaperGradientStartHex = prefs[Keys.WALLPAPER_GRADIENT_START] ?: 0xFF1D4ED8L,
+        wallpaperGradientEndHex = prefs[Keys.WALLPAPER_GRADIENT_END] ?: 0xFF06B6D4L,
+        wallpaperGradientAngle = prefs[Keys.WALLPAPER_GRADIENT_ANGLE] ?: 135f,
+        wallpaperGradientBlendOnMedia = prefs[Keys.WALLPAPER_GRADIENT_BLEND_MEDIA] ?: true,
+        wallpaperAppWideEnabled = prefs[Keys.WALLPAPER_APP_WIDE] ?: false,
+        perTabRamLimitMb = (prefs[Keys.PER_TAB_RAM_LIMIT_MB] ?: 3072).coerceIn(512, 4096),
+        batterySaverMode = prefs[Keys.BATTERY_SAVER_MODE] ?: BatterySaverMode.AUTO.id,
+        browserEngine = prefs[Keys.BROWSER_ENGINE] ?: BrowserEngine.GECKOVIEW.id
     )
 
     val settingsFlow: Flow<BrowserSettings> = context.mobcobDataStore.data.map { readSettings(it) }
@@ -198,6 +214,14 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.GRAYSCALE_MODE] = next.grayscaleMode
             prefs[Keys.SAFETY_ALERTS_ENABLED] = next.safetyAlertsEnabled
             prefs[Keys.OPEN_LINKS_IN_APPS] = next.openLinksInApps
+            prefs[Keys.WALLPAPER_GRADIENT_START] = next.wallpaperGradientStartHex
+            prefs[Keys.WALLPAPER_GRADIENT_END] = next.wallpaperGradientEndHex
+            prefs[Keys.WALLPAPER_GRADIENT_ANGLE] = next.wallpaperGradientAngle.coerceIn(0f, 360f)
+            prefs[Keys.WALLPAPER_GRADIENT_BLEND_MEDIA] = next.wallpaperGradientBlendOnMedia
+            prefs[Keys.WALLPAPER_APP_WIDE] = next.wallpaperAppWideEnabled
+            prefs[Keys.PER_TAB_RAM_LIMIT_MB] = next.perTabRamLimitMb.coerceIn(512, 4096)
+            prefs[Keys.BATTERY_SAVER_MODE] = next.batterySaverMode
+            prefs[Keys.BROWSER_ENGINE] = next.browserEngine
         }
     }
 }

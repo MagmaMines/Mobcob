@@ -112,6 +112,10 @@ import com.example.data.SitePermissionEntity
 import com.example.data.TabAutoDelete
 import com.example.data.ThemeMode
 import com.example.data.ThemePalette
+import com.example.data.BatterySaverMode
+import com.example.data.BrowserEngine
+import com.example.data.CURATED_WALLPAPER_GRADIENTS
+import com.example.data.MemoryTelemetrySnapshot
 import com.example.data.ToolbarPosition
 import com.example.engine.BrowserWorkerPool
 import com.example.ui.theme.Space
@@ -141,7 +145,14 @@ fun SettingsSheet(
     onOpenAbout: () -> Unit,
     onOpenDevTools: () -> Unit = {},
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isDefaultBrowser: Boolean = false,
+    onRequestDefaultBrowser: () -> Unit = {},
+    isOsPowerSaveMode: Boolean = false,
+    isBatterySaverActive: Boolean = false,
+    memoryTelemetry: MemoryTelemetrySnapshot = MemoryTelemetrySnapshot(),
+    onUpdateGradient: (startHex: Long, endHex: Long, angle: Float, selectAsWallpaper: Boolean) -> Unit = { _, _, _, _ -> },
+    onSwitchEngine: (BrowserEngine) -> Unit = {}
 ) {
     BackHandler(onBack = onDismiss)
 
@@ -419,6 +430,82 @@ fun SettingsSheet(
                                             valueRange = 0.05f..0.75f
                                         )
                                     }
+
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+                                    // Custom Gradient Studio (standalone gradient OR tint blend over photos/videos)
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text("Gradient Studio", style = MaterialTheme.typography.labelLarge)
+                                        if (settings.homepageWallpaper == HomepageWallpaper.CUSTOM_GRADIENT.id) {
+                                            Text("Active", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                    }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                        horizontalArrangement = Arrangement.spacedBy(Space.sm)
+                                    ) {
+                                        CURATED_WALLPAPER_GRADIENTS.forEach { (startHex, endHex) ->
+                                            val isSelected = settings.homepageWallpaper == HomepageWallpaper.CUSTOM_GRADIENT.id &&
+                                                settings.wallpaperGradientStartHex == startHex &&
+                                                settings.wallpaperGradientEndHex == endHex
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(52.dp)
+                                                    .clip(RoundedCornerShape(14.dp))
+                                                    .background(
+                                                        customWallpaperGradientBrush(
+                                                            startHex = startHex,
+                                                            endHex = endHex,
+                                                            angleDeg = settings.wallpaperGradientAngle
+                                                        )
+                                                    )
+                                                    .border(
+                                                        width = if (isSelected) 2.5.dp else 1.dp,
+                                                        color = if (isSelected) MaterialTheme.colorScheme.primary else Color.White.copy(alpha = 0.35f),
+                                                        shape = RoundedCornerShape(14.dp)
+                                                    )
+                                                    .bouncePress(pressedScale = 0.90f, enableHaptic = true) {
+                                                        onUpdateGradient(startHex, endHex, settings.wallpaperGradientAngle, true)
+                                                    },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                if (isSelected) {
+                                                    Icon(Icons.Rounded.Check, contentDescription = "Selected gradient", tint = Color.White, modifier = Modifier.size(18.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                        Text("Gradient angle", style = MaterialTheme.typography.bodyMedium)
+                                        Text("${settings.wallpaperGradientAngle.toInt()}°", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
+                                    }
+                                    Slider(
+                                        value = settings.wallpaperGradientAngle,
+                                        onValueChange = { angle ->
+                                            onUpdateSettings { it.copy(wallpaperGradientAngle = angle) }
+                                        },
+                                        valueRange = 0f..360f
+                                    )
+                                    SettingsSwitchRow(
+                                        icon = Icons.Outlined.Wallpaper,
+                                        accent = Color(0xFF2563EB),
+                                        title = "Blend gradient on photo & video",
+                                        subtitle = "Layer a soft gradient tint over uploaded media wallpapers",
+                                        checked = settings.wallpaperGradientBlendOnMedia,
+                                        onCheckedChange = { v -> onUpdateSettings { it.copy(wallpaperGradientBlendOnMedia = v) } }
+                                    )
+                                    SettingsSwitchRow(
+                                        icon = Icons.Outlined.Wallpaper,
+                                        accent = Color(0xFF7C3AED),
+                                        title = "Show wallpaper across app",
+                                        subtitle = "Reflect your custom background behind browser sheets",
+                                        checked = settings.wallpaperAppWideEnabled,
+                                        onCheckedChange = { v -> onUpdateSettings { it.copy(wallpaperAppWideEnabled = v) } }
+                                    )
                                 }
                             }
                         }
@@ -717,6 +804,108 @@ fun SettingsSheet(
                         if (selectedCategory == "All" || selectedCategory == "Speed") {
                             StaggeredEntrance(5) {
                                 SettingsSectionCard(Icons.Outlined.Speed, Color(0xFF0284C7), "Speed, Tabs & Performance") {
+                                    // Default Browser registration button
+                                    Surface(
+                                        shape = RoundedCornerShape(14.dp),
+                                        color = if (isDefaultBrowser) {
+                                            Color(0xFF10B981).copy(alpha = 0.14f)
+                                        } else {
+                                            MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
+                                        },
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .padding(horizontal = Space.md, vertical = 10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(Space.sm)
+                                        ) {
+                                            IconBadge(
+                                                Icons.Outlined.OpenInNew,
+                                                if (isDefaultBrowser) Color(0xFF10B981) else MaterialTheme.colorScheme.primary,
+                                                badgeSize = 34.dp,
+                                                iconSize = 18.dp
+                                            )
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    if (isDefaultBrowser) "Mobcob is your default browser" else "Set Mobcob as default browser",
+                                                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                                                )
+                                                Text(
+                                                    if (isDefaultBrowser) "External links open directly inside Mobcob" else "Open web links from other apps in Mobcob",
+                                                    style = MaterialTheme.typography.bodySmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            if (!isDefaultBrowser) {
+                                                Button(
+                                                    onClick = onRequestDefaultBrowser,
+                                                    modifier = Modifier.height(48.dp)
+                                                ) {
+                                                    Text("Set")
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    // Rendering Engine selector (GeckoView 144 default vs Android WebView)
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text("Browser Engine", style = MaterialTheme.typography.labelLarge)
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(Space.sm)
+                                        ) {
+                                            BrowserEngine.entries.forEach { engine ->
+                                                FilterChip(
+                                                    selected = settings.browserEngine == engine.id,
+                                                    onClick = { onSwitchEngine(engine) },
+                                                    label = { Text(engine.label) },
+                                                    modifier = Modifier.testTag("engine_chip_${engine.id.lowercase()}")
+                                                )
+                                            }
+                                        }
+                                        val activeEng = BrowserEngine.entries.firstOrNull { it.id == settings.browserEngine }
+                                            ?: BrowserEngine.GECKOVIEW
+                                        Text(
+                                            text = activeEng.description,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    // Battery Saver Mode (auto-enables with OS Power Save Mode)
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("Battery Saver Mode", style = MaterialTheme.typography.labelLarge)
+                                            Text(
+                                                when {
+                                                    isBatterySaverActive && isOsPowerSaveMode -> "Active (OS Saver)"
+                                                    isBatterySaverActive -> "Active (Manual)"
+                                                    else -> "Off"
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = if (isBatterySaverActive) Color(0xFFD97706) else MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(Space.sm)
+                                        ) {
+                                            BatterySaverMode.entries.forEach { mode ->
+                                                FilterChip(
+                                                    selected = settings.batterySaverMode == mode.id,
+                                                    onClick = { onUpdateSettings { it.copy(batterySaverMode = mode.id) } },
+                                                    label = { Text(mode.label) }
+                                                )
+                                            }
+                                        }
+                                    }
+
                                     SettingsSwitchRow(Icons.Outlined.Speed, Color(0xFF0284C7), "Offscreen pre-rasterization", "Pre-draw upcoming areas for ultra-smooth scrolling", settings.offscreenPreRaster) { v ->
                                         onUpdateSettings { it.copy(offscreenPreRaster = v) }
                                     }
@@ -735,14 +924,14 @@ fun SettingsSheet(
                                     SettingsSwitchRow(Icons.Outlined.DesktopWindows, Color(0xFF0369A1), "Desktop mode by default", "Open new tabs with desktop layout", settings.desktopModeDefault) { v ->
                                         onUpdateSettings { it.copy(desktopModeDefault = v) }
                                     }
-                                    SettingsSwitchRow(Icons.Outlined.OpenInNew, Color(0xFF059669), "Open links in installed apps", "Automatically hand off supported links and redirects to installed Android apps", settings.openLinksInApps) { v ->
+                                    SettingsSwitchRow(Icons.Outlined.OpenInNew, Color(0xFF059669), "Open links in installed apps", "Hand off external app links (Google/YouTube login stays inside Mobcob)", settings.openLinksInApps) { v ->
                                         onUpdateSettings { it.copy(openLinksInApps = v) }
                                     }
 
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                                             IconBadge(Icons.Outlined.Memory, Color(0xFF1D4ED8), badgeSize = 32.dp, iconSize = 17.dp)
-                                            Text("Background worker pool", style = MaterialTheme.typography.bodyMedium)
+                                            Text("Parallel tab worker pool", style = MaterialTheme.typography.bodyMedium)
                                         }
                                         Text("$activeWorkers/${settings.maxLiveWorkers} · ${BrowserWorkerPool.cpuCores}c", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.primary)
                                     }
@@ -752,6 +941,35 @@ fun SettingsSheet(
                                         valueRange = 2f..8f,
                                         steps = 5
                                     )
+
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Per-tab RAM budget", style = MaterialTheme.typography.bodyMedium)
+                                        Text(
+                                            "${String.format("%.1f", settings.perTabRamLimitMb / 1024f)} GB / tab",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = MaterialTheme.colorScheme.primary
+                                        )
+                                    }
+                                    Slider(
+                                        value = settings.perTabRamLimitMb.toFloat(),
+                                        onValueChange = { v -> onUpdateSettings { it.copy(perTabRamLimitMb = v.toInt()) } },
+                                        valueRange = 512f..4096f,
+                                        steps = 6
+                                    )
+                                    if (memoryTelemetry.deviceTotalMb > 0L) {
+                                        Surface(
+                                            shape = RoundedCornerShape(12.dp),
+                                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                            modifier = Modifier.fillMaxWidth()
+                                        ) {
+                                            Text(
+                                                text = "Live RAM: ${memoryTelemetry.appUsedMb} MB used · ${memoryTelemetry.deviceAvailableMb}/${memoryTelemetry.deviceTotalMb} MB free · Safe cap ${memoryTelemetry.effectivePerTabCapMb} MB/tab",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                modifier = Modifier.padding(Space.sm)
+                                            )
+                                        }
+                                    }
 
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                                         IconBadge(Icons.Outlined.AutoDelete, Color(0xFFDC2626), badgeSize = 32.dp, iconSize = 17.dp)

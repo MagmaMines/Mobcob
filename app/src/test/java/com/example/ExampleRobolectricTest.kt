@@ -56,6 +56,7 @@ class ExampleRobolectricTest {
     assertFalse(defaults.safetyAlertsEnabled)
     assertTrue(defaults.openLinksInApps)
     assertTrue(defaults.adBlockerEnabled)
+    assertEquals(com.example.data.BrowserEngine.GECKOVIEW.id, defaults.browserEngine)
   }
 
   @Test
@@ -100,4 +101,118 @@ class ExampleRobolectricTest {
     assertTrue(retrying.isRetrying)
     assertEquals("https://example.com", retrying.failedUrl)
   }
+
+  @Test
+  fun `youtube and google oauth continue redirects stay inside mobcob`() {
+    val continueTarget = android.net.Uri.parse("https://m.youtube.com/signin?action_handle_signin=true&continue=https://m.youtube.com/")
+    assertFalse(
+      com.example.engine.ExternalAppRouter.isEligibleForExternalAppHandoff(
+        "https://accounts.google.com/ServiceLogin?continue=https://m.youtube.com/",
+        continueTarget
+      )
+    )
+    assertFalse(
+      com.example.engine.ExternalAppRouter.isEligibleForExternalAppHandoff(
+        "https://accounts.google.com/CheckCookie",
+        android.net.Uri.parse("https://www.youtube.com/")
+      )
+    )
+    assertFalse(
+      com.example.engine.ExternalAppRouter.isEligibleForExternalAppHandoff(
+        "https://example.com/",
+        android.net.Uri.parse("https://app.example.org/auth/callback?code=123&state=abc")
+      )
+    )
+    assertTrue(
+      com.example.engine.ExternalAppRouter.isEligibleForExternalAppHandoff(
+        "https://news.ycombinator.com/",
+        android.net.Uri.parse("https://open.spotify.com/track/12345")
+      )
+    )
+  }
+
+  @Test
+  fun `per host cookie blocking matches subdomains cleanly`() {
+    com.example.engine.WebPlatformBridge.clearAllBlockedHosts()
+    com.example.engine.WebPlatformBridge.setHostCookieBlocked("www.Example.com", null, blocked = true)
+    assertTrue(com.example.engine.WebPlatformBridge.isCookieBlockedForHost("example.com"))
+    assertTrue(com.example.engine.WebPlatformBridge.isCookieBlockedForHost("sub.example.com"))
+    assertFalse(com.example.engine.WebPlatformBridge.isCookieBlockedForHost("other.org"))
+    com.example.engine.WebPlatformBridge.setHostCookieBlocked("example.com", null, blocked = false)
+    assertFalse(com.example.engine.WebPlatformBridge.isCookieBlockedForHost("example.com"))
+  }
+
+  @Test
+  fun `adblocker returns false immediately when both ad and tracker shields are off and separates rules`() {
+    assertFalse(
+      com.example.engine.AdBlocker.shouldBlock(
+        host = "doubleclick.net",
+        path = "/pagead/js/adsbygoogle.js",
+        blockAds = false,
+        blockTrackers = false
+      )
+    )
+    assertTrue(
+      com.example.engine.AdBlocker.shouldBlock(
+        host = "sub.doubleclick.net",
+        path = "/pagead/js/adsbygoogle.js",
+        blockAds = true,
+        blockTrackers = false
+      )
+    )
+    assertFalse(
+      com.example.engine.AdBlocker.shouldBlock(
+        host = "google-analytics.com",
+        path = "/analytics.js",
+        blockAds = true,
+        blockTrackers = false
+      )
+    )
+    assertTrue(
+      com.example.engine.AdBlocker.shouldBlock(
+        host = "google-analytics.com",
+        path = "/analytics.js",
+        blockAds = false,
+        blockTrackers = true
+      )
+    )
+    assertFalse(
+      com.example.engine.AdBlocker.shouldBlock(
+        host = "i.ytimg.com",
+        path = "/vi/abc/hqdefault.jpg",
+        blockAds = true,
+        blockTrackers = true
+      )
+    )
+  }
+
+  @Test
+  fun `distributed memory manager caps per tab ram safely and respects battery saver`() {
+    assertEquals(
+      3072,
+      com.example.engine.DistributedMemoryManager.computeEffectivePerTabCapMb(
+        requestedLimitMb = 3072,
+        deviceTotalMb = 12288L,
+        deviceAvailableMb = 6144L,
+        liveWorkers = 1
+      )
+    )
+    assertEquals(
+      2,
+      com.example.engine.DistributedMemoryManager.resolveRecommendedWorkerLimit(
+        requestedWorkers = 6,
+        isBatterySaverActive = true,
+        isLowMemory = false
+      )
+    )
+    assertEquals(
+      1,
+      com.example.engine.DistributedMemoryManager.resolveRecommendedWorkerLimit(
+        requestedWorkers = 6,
+        isBatterySaverActive = false,
+        isLowMemory = true
+      )
+    )
+  }
 }
+

@@ -17,6 +17,7 @@ import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Lock
 import androidx.compose.material.icons.outlined.LockOpen
+import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.SaveAlt
 import androidx.compose.material.icons.outlined.Share
 import androidx.compose.material.icons.outlined.Shield
@@ -39,6 +40,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -48,6 +50,7 @@ import com.example.data.SiteCertificateInfo
 import com.example.engine.RiskLevel
 import com.example.engine.SecurityScanner
 import com.example.engine.UrlHelper
+import com.example.ui.theme.PrivateAccent
 import com.example.ui.theme.SecureGreen
 import com.example.ui.theme.Space
 import com.example.ui.theme.WarningAmber
@@ -69,22 +72,31 @@ fun SiteInfoSheet(
     onShare: () -> Unit,
     onSaveOffline: () -> Unit,
     onDismiss: () -> Unit,
-    onToggleMute: () -> Unit = {}
+    onToggleMute: () -> Unit = {},
+    onOpenInExternalBrowser: () -> Unit = {}
 ) {
     val isInternal = UrlHelper.isInternalUrl(tab.url)
     val isHome = tab.url == MOBCOB_HOME_URL
     val assessment = remember(tab.url, tab.blockedCount) {
         SecurityScanner.scanUrl(tab.url, tab.blockedCount)
     }
-    val riskAccent = when (assessment.level) {
-        RiskLevel.DANGER -> Color(0xFFDC2626)
-        RiskLevel.CAUTION -> WarningAmber
-        RiskLevel.SAFE -> SecureGreen
+    val riskAccent = when {
+        assessment.level == RiskLevel.DANGER -> Color(0xFFDC2626)
+        assessment.level == RiskLevel.CAUTION -> WarningAmber
+        tab.isPrivate -> PrivateAccent
+        else -> SecureGreen
     }
+    val actionAccent = if (tab.isPrivate) PrivateAccent else MaterialTheme.colorScheme.primary
+    val shieldContainer = if (tab.isPrivate) PrivateAccent.copy(alpha = 0.16f) else MaterialTheme.colorScheme.secondaryContainer
+    val shieldContent = if (tab.isPrivate) PrivateAccent else MaterialTheme.colorScheme.onSecondaryContainer
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
-        containerColor = MaterialTheme.colorScheme.surface
+        containerColor = if (tab.isPrivate) {
+            lerp(MaterialTheme.colorScheme.surface, PrivateAccent, 0.08f)
+        } else {
+            MaterialTheme.colorScheme.surface
+        }
     ) {
         Column(
             modifier = Modifier
@@ -215,7 +227,7 @@ fun SiteInfoSheet(
             // Shield count summary
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = MaterialTheme.colorScheme.secondaryContainer,
+                color = shieldContainer,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -223,11 +235,15 @@ fun SiteInfoSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(Space.sm)
                 ) {
-                    Icon(Icons.Outlined.Shield, contentDescription = null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+                    Icon(Icons.Outlined.Shield, contentDescription = null, tint = shieldContent)
                     Text(
-                        text = "${tab.blockedCount} ads & trackers blocked on this tab",
+                        text = if (tab.isPrivate) {
+                            "Private tab · ${tab.blockedCount} ads & trackers blocked"
+                        } else {
+                            "${tab.blockedCount} ads & trackers blocked on this tab"
+                        },
                         style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                        color = shieldContent
                     )
                 }
             }
@@ -236,9 +252,56 @@ fun SiteInfoSheet(
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
                 SiteToggleRow("Ad & tracker blocker", "Filter ads and analytics for this site", effectiveAdBlockEnabled, onToggleSiteAdBlock)
                 SiteToggleRow("JavaScript for this site", "Allow interactive scripts & web apps", effectiveJsEnabled, onToggleSiteJs)
-                SiteToggleRow("Cookies for this site", "Blocked by default for privacy", effectiveCookiesEnabled, onToggleSiteCookies)
+                SiteToggleRow(
+                    "Cookies for this site",
+                    if (effectiveCookiesEnabled) "First-party cookies allowed · third-party blocked" else "Blocked & cleared for this site",
+                    effectiveCookiesEnabled,
+                    onToggleSiteCookies
+                )
                 SiteToggleRow("Mute page audio", "Silence videos and music on this tab", tab.isMuted) { onToggleMute() }
                 SiteToggleRow("Desktop layout", "Request desktop viewport", tab.isDesktopMode) { onToggleDesktop() }
+            }
+
+            if (!isInternal) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
+                        .clickable {
+                            onDismiss()
+                            onOpenInExternalBrowser()
+                        }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = Space.md, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Space.sm)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.OpenInNew,
+                            contentDescription = "Open in external browser",
+                            tint = actionAccent,
+                            modifier = Modifier.size(20.dp)
+                        )
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "Open in external browser",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Use Chrome for SharedArrayBuffer sites (WebView limitation)",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
             }
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -248,10 +311,10 @@ fun SiteInfoSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(Space.sm)
             ) {
-                SiteActionChip(Icons.Outlined.ContentCopy, "Copy", { onDismiss(); onCopyUrl() }, Modifier.weight(1f))
-                SiteActionChip(Icons.Outlined.Share, "Share", { onDismiss(); onShare() }, Modifier.weight(1f))
-                SiteActionChip(Icons.Outlined.SaveAlt, "Offline", { onDismiss(); onSaveOffline() }, Modifier.weight(1f))
-                SiteActionChip(Icons.Outlined.DeleteOutline, "Reset", { onDismiss(); onClearSiteData() }, Modifier.weight(1f))
+                SiteActionChip(Icons.Outlined.ContentCopy, "Copy", actionAccent, { onDismiss(); onCopyUrl() }, Modifier.weight(1f))
+                SiteActionChip(Icons.Outlined.Share, "Share", actionAccent, { onDismiss(); onShare() }, Modifier.weight(1f))
+                SiteActionChip(Icons.Outlined.SaveAlt, "Offline", actionAccent, { onDismiss(); onSaveOffline() }, Modifier.weight(1f))
+                SiteActionChip(Icons.Outlined.DeleteOutline, "Reset", actionAccent, { onDismiss(); onClearSiteData() }, Modifier.weight(1f))
             }
         }
     }
@@ -299,6 +362,7 @@ private fun SiteToggleRow(
 private fun SiteActionChip(
     icon: androidx.compose.ui.graphics.vector.ImageVector,
     label: String,
+    accent: Color,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -316,7 +380,7 @@ private fun SiteActionChip(
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.Center
         ) {
-            IconBadge(icon, MaterialTheme.colorScheme.primary, badgeSize = 28.dp, iconSize = 16.dp, cornerRadius = 9.dp)
+            IconBadge(icon, accent, badgeSize = 28.dp, iconSize = 16.dp, cornerRadius = 9.dp)
             Spacer(modifier = Modifier.height(4.dp))
             Text(label, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), maxLines = 1)
         }

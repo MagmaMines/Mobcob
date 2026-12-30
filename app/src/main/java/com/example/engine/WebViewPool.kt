@@ -3,6 +3,7 @@ package com.example.engine
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Canvas
+import android.os.Build
 import android.view.View
 import android.webkit.CookieManager
 import android.webkit.WebStorage
@@ -54,9 +55,15 @@ class WebViewPool(
     fun applySettingsAll(
         settings: BrowserSettings,
         tabs: List<BrowserTab>,
-        activeTabId: String? = null
+        activeTabId: String? = null,
+        isBatterySaverActive: Boolean = false
     ) {
-        setMaxLiveViews(settings.maxLiveWorkers)
+        val effectiveLimit = DistributedMemoryManager.resolveRecommendedWorkerLimit(
+            requestedWorkers = settings.maxLiveWorkers,
+            isBatterySaverActive = isBatterySaverActive,
+            isLowMemory = false
+        )
+        setMaxLiveViews(effectiveLimit)
         val tabMap = tabs.associateBy { it.id }
         pool.forEach { (id, view) ->
             val tab = tabMap[id]
@@ -66,12 +73,44 @@ class WebViewPool(
                 isPrivate = tab?.isPrivate == true,
                 isDesktop = tab?.isDesktopMode == true,
                 siteJsAllowed = tab?.siteJsAllowed,
-                siteCookiesAllowed = tab?.siteCookiesAllowed
+                siteCookiesAllowed = tab?.siteCookiesAllowed,
+                isBatterySaverActive = isBatterySaverActive
             )
+            updateRendererPriority(view, isActive = id == activeTabId)
         }
-        if (settings.resourceGuardEnabled && tabs.isNotEmpty()) {
+        if ((settings.resourceGuardEnabled || isBatterySaverActive) && tabs.isNotEmpty()) {
             val keepId = activeTabId ?: tabs.maxByOrNull { it.lastUpdated }?.id.orEmpty()
             trimIfNeeded(excludeId = keepId)
+        }
+    }
+
+    fun updateActivePriority(activeTabId: String?) {
+        pool.forEach { (id, view) ->
+            updateRendererPriority(view, isActive = id == activeTabId)
+        }
+    }
+
+    private fun updateRendererPriority(view: WebView, isActive: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            runCatching {
+                if (isActive) {
+                    view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+                } else {
+                    view.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
+                }
+            }
+        }
+    }
+
+    fun trimForMemoryPressure(keepTabId: String?, aggressive: Boolean) {
+        val target = if (aggressive) 1 else (maxLiveViews / 2).coerceAtLeast(2)
+        val exclude = keepTabId.orEmpty()
+        while (pool.size > target) {
+            val oldestKey = pool.keys.firstOrNull { it != exclude } ?: break
+            pool.remove(oldestKey)?.let {
+                DistributedMemoryManager.removeTab(oldestKey)
+                destroyWebView(it)
+            }
         }
     }
 
@@ -86,12 +125,27 @@ class WebViewPool(
             val scale = 0.22f
             val bmpW = (view.width * scale).toInt().coerceIn(110, 320)
             val bmpH = (view.height * scale).toInt().coerceIn(150, 480)
-            val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.ARGB_8888)
+            val bitmap = Bitmap.createBitmap(bmpW, bmpH, Bitmap.Config.RGB_565)
             val canvas = Canvas(bitmap)
             canvas.scale(bmpW.toFloat() / view.width, bmpH.toFloat() / view.height)
             view.draw(canvas)
             bitmap
         }.getOrNull()
+    }
+
+    /**
+     * Captures a tab preview asynchronously without blocking the current UI frame
+     * (fixes Home button & tab-switch stutter).
+     */
+    fun captureThumbnailAsync(tabId: String, onCaptured: (Bitmap?) -> Unit) {
+        val view = pool[tabId]
+        if (view == null || view.width <= 0 || view.height <= 0) {
+            onCaptured(null)
+            return
+        }
+        view.post {
+            onCaptured(captureThumbnail(tabId))
+        }
     }
 
     fun saveWebArchive(tabId: String, targetFile: File, onComplete: (String?) -> Unit) {
@@ -107,6 +161,7 @@ class WebViewPool(
     }
 
     fun remove(tabId: String) {
+        DistributedMemoryManager.removeTab(tabId)
         pool.remove(tabId)?.let { destroyWebView(it) }
     }
 

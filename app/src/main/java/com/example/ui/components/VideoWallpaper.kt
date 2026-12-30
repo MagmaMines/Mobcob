@@ -2,6 +2,7 @@ package com.example.ui.components
 
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
+import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.view.Surface
 import android.view.TextureView
@@ -53,18 +54,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalInspectionMode
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.R
 import com.example.data.BrowserSettings
 import com.example.data.HomepageWallpaper
 import com.example.ui.theme.PrivateAccent
 import com.example.ui.theme.Space
 import java.io.File
+import kotlin.math.cos
+import kotlin.math.sin
 
 /**
  * Resolves the drawable resource for built-in curated wallpapers.
@@ -77,30 +83,64 @@ fun builtinWallpaperRes(wallpaperId: String): Int? = when (wallpaperId) {
 }
 
 /**
- * Renders the live homepage background: curated Ken-Burns wallpaper, user-uploaded cropped image,
- * or muted looping auto-playing cropped video via TextureView + MediaPlayer.
+ * Builds an angled linear gradient brush from user-selected colors and angle (0..360 degrees).
+ */
+fun customWallpaperGradientBrush(
+    startHex: Long,
+    endHex: Long,
+    angleDeg: Float,
+    alpha: Float = 1f
+): Brush {
+    val rad = Math.toRadians(angleDeg.toDouble())
+    val dx = cos(rad).toFloat()
+    val dy = sin(rad).toFloat()
+    val start = Color(startHex).copy(alpha = alpha)
+    val end = Color(endHex).copy(alpha = alpha)
+    return Brush.linearGradient(
+        colors = listOf(start, end),
+        start = Offset(if (dx >= 0f) 0f else Float.POSITIVE_INFINITY, if (dy >= 0f) 0f else Float.POSITIVE_INFINITY),
+        end = Offset(if (dx >= 0f) 1000f * dx.coerceAtLeast(0.25f) else 0f, if (dy >= 0f) 1200f * dy.coerceAtLeast(0.25f) else 0f)
+    )
+}
+
+/**
+ * Renders the live homepage background: curated Ken-Burns wallpaper, custom gradient,
+ * user-uploaded cropped image (with reliable cache busting), or muted looping auto-playing
+ * cropped video via TextureView + MediaPlayer. Automatically pauses motion in Battery Saver.
  */
 @Composable
 fun HomepageBackgroundLayer(
     settings: BrowserSettings,
     isPrivate: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isBatterySaverActive: Boolean = false
 ) {
-    val infinite = rememberInfiniteTransition(label = "bg_breathe")
-    val gentleZoom by infinite.animateFloat(
-        initialValue = 1.0f,
-        targetValue = 1.06f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(16000, easing = FastOutSlowInEasing),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "bg_zoom"
-    )
+    val context = LocalContext.current
+    val gentleZoom = if (isBatterySaverActive) {
+        1.0f
+    } else {
+        val infinite = rememberInfiniteTransition(label = "bg_breathe")
+        infinite.animateFloat(
+            initialValue = 1.0f,
+            targetValue = 1.055f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(16000, easing = FastOutSlowInEasing),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "bg_zoom"
+        ).value
+    }
 
     val customFile = remember(settings.customWallpaperPath) {
-        settings.customWallpaperPath.takeIf { it.isNotBlank() }?.let { File(it) }?.takeIf { it.exists() }
+        settings.customWallpaperPath
+            .takeIf { it.isNotBlank() }
+            ?.let { File(it) }
+            ?.takeIf { it.exists() && it.length() > 0L }
     }
     val builtinRes = builtinWallpaperRes(settings.homepageWallpaper)
+    val isCustomGradient = settings.homepageWallpaper == HomepageWallpaper.CUSTOM_GRADIENT.id
+    val isCustomMediaShowing = (settings.homepageWallpaper == HomepageWallpaper.CUSTOM_VIDEO.id ||
+        settings.homepageWallpaper == HomepageWallpaper.CUSTOM_IMAGE.id) && customFile != null
 
     Box(modifier = modifier.fillMaxSize()) {
         when {
@@ -111,10 +151,24 @@ fun HomepageBackgroundLayer(
                 ) {}
             }
 
+            isCustomGradient -> {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(
+                            customWallpaperGradientBrush(
+                                startHex = settings.wallpaperGradientStartHex,
+                                endHex = settings.wallpaperGradientEndHex,
+                                angleDeg = settings.wallpaperGradientAngle
+                            )
+                        )
+                )
+            }
+
             settings.homepageWallpaper == HomepageWallpaper.CUSTOM_VIDEO.id && customFile != null -> {
                 VideoWallpaperView(
                     videoFile = customFile,
-                    autoplay = settings.wallpaperVideoAutoplay,
+                    autoplay = settings.wallpaperVideoAutoplay && !isBatterySaverActive,
                     cropScale = settings.wallpaperCropScale,
                     cropOffsetX = settings.wallpaperCropOffsetX,
                     cropOffsetY = settings.wallpaperCropOffsetY,
@@ -123,8 +177,16 @@ fun HomepageBackgroundLayer(
             }
 
             settings.homepageWallpaper == HomepageWallpaper.CUSTOM_IMAGE.id && customFile != null -> {
+                val request = remember(customFile.absolutePath, customFile.lastModified()) {
+                    ImageRequest.Builder(context)
+                        .data(customFile)
+                        .memoryCacheKey("${customFile.absolutePath}_${customFile.lastModified()}")
+                        .diskCacheKey("${customFile.absolutePath}_${customFile.lastModified()}")
+                        .crossfade(true)
+                        .build()
+                }
                 AsyncImage(
-                    model = customFile,
+                    model = request,
                     contentDescription = "Custom homepage wallpaper",
                     contentScale = ContentScale.Crop,
                     modifier = Modifier
@@ -163,17 +225,33 @@ fun HomepageBackgroundLayer(
             }
         }
 
+        // Optional custom gradient tint blended cleanly over photos, videos, or built-in wallpapers
+        if (!isPrivate && settings.wallpaperGradientBlendOnMedia && (builtinRes != null || isCustomMediaShowing)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        customWallpaperGradientBrush(
+                            startHex = settings.wallpaperGradientStartHex,
+                            endHex = settings.wallpaperGradientEndHex,
+                            angleDeg = settings.wallpaperGradientAngle,
+                            alpha = 0.26f
+                        )
+                    )
+            )
+        }
+
         // Crisp scrim overlay guarantees foreground text & icons always stay crystal-readable
-        if (!isPrivate && (builtinRes != null || customFile != null)) {
+        if (!isPrivate && (builtinRes != null || isCustomMediaShowing || isCustomGradient)) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
                     .background(
                         Brush.verticalGradient(
                             colors = listOf(
-                                Color.Black.copy(alpha = settings.wallpaperDimAlpha * 0.7f),
+                                Color.Black.copy(alpha = settings.wallpaperDimAlpha * 0.65f),
                                 Color.Black.copy(alpha = settings.wallpaperDimAlpha),
-                                MaterialTheme.colorScheme.background.copy(alpha = (settings.wallpaperDimAlpha + 0.28f).coerceAtMost(0.85f))
+                                MaterialTheme.colorScheme.background.copy(alpha = (settings.wallpaperDimAlpha + 0.26f).coerceAtMost(0.84f))
                             )
                         )
                     )
@@ -195,10 +273,20 @@ fun VideoWallpaperView(
     cropOffsetY: Float,
     modifier: Modifier = Modifier
 ) {
-    var mediaPlayerRef by remember { mutableStateOf<MediaPlayer?>(null) }
-    var videoW by remember { mutableStateOf(0) }
-    var videoH by remember { mutableStateOf(0) }
+    var mediaPlayerRef by remember(videoFile.absolutePath) { mutableStateOf<MediaPlayer?>(null) }
+    var surfaceRef by remember(videoFile.absolutePath) { mutableStateOf<Surface?>(null) }
+    var videoW by remember(videoFile.absolutePath) { mutableStateOf(0) }
+    var videoH by remember(videoFile.absolutePath) { mutableStateOf(0) }
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
+    val videoRotation = remember(videoFile.absolutePath) {
+        runCatching {
+            val mmr = MediaMetadataRetriever()
+            mmr.setDataSource(videoFile.absolutePath)
+            val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+            mmr.release()
+            rot
+        }.getOrDefault(0)
+    }
 
     fun updateMatrix(tv: TextureView?) {
         val view = tv ?: return
@@ -206,12 +294,15 @@ fun VideoWallpaperView(
         val vh = view.height.toFloat()
         if (vw <= 0f || vh <= 0f || videoW <= 0 || videoH <= 0) return
 
-        val baseScaleX = vw / videoW.toFloat()
-        val baseScaleY = vh / videoH.toFloat()
+        val effectiveW = if (videoRotation == 90 || videoRotation == 270) videoH.toFloat() else videoW.toFloat()
+        val effectiveH = if (videoRotation == 90 || videoRotation == 270) videoW.toFloat() else videoH.toFloat()
+
+        val baseScaleX = vw / effectiveW
+        val baseScaleY = vh / effectiveH
         val coverScale = maxOf(baseScaleX, baseScaleY) * cropScale.coerceIn(1.0f, 2.6f)
 
-        val drawnW = videoW * coverScale
-        val drawnH = videoH * coverScale
+        val drawnW = effectiveW * coverScale
+        val drawnH = effectiveH * coverScale
         val maxPanX = ((drawnW - vw) / 2f).coerceAtLeast(0f)
         val maxPanY = ((drawnH - vh) / 2f).coerceAtLeast(0f)
 
@@ -225,13 +316,58 @@ fun VideoWallpaperView(
         view.setTransform(matrix)
     }
 
-    DisposableEffect(videoFile.absolutePath) {
-        onDispose {
-            runCatching {
-                mediaPlayerRef?.stop()
-                mediaPlayerRef?.release()
+    fun releasePlayer() {
+        runCatching {
+            mediaPlayerRef?.stop()
+        }
+        runCatching {
+            mediaPlayerRef?.release()
+        }
+        mediaPlayerRef = null
+        runCatching {
+            surfaceRef?.release()
+        }
+        surfaceRef = null
+    }
+
+    fun prepareInto(tv: TextureView, surfaceTexture: SurfaceTexture) {
+        releasePlayer()
+        runCatching {
+            val s = Surface(surfaceTexture)
+            surfaceRef = s
+            val mp = MediaPlayer().apply {
+                setSurface(s)
+                setDataSource(videoFile.absolutePath)
+                isLooping = true
+                setVolume(0f, 0f)
+                setOnVideoSizeChangedListener { _, w, h ->
+                    videoW = w
+                    videoH = h
+                    updateMatrix(tv)
+                }
+                setOnPreparedListener { player ->
+                    videoW = player.videoWidth
+                    videoH = player.videoHeight
+                    updateMatrix(tv)
+                    if (autoplay) player.start() else player.seekTo(0)
+                }
+                setOnErrorListener { _, _, _ ->
+                    releasePlayer()
+                    true
+                }
+                prepareAsync()
             }
-            mediaPlayerRef = null
+            mediaPlayerRef = mp
+        }
+    }
+
+    DisposableEffect(videoFile.absolutePath) {
+        val tv = textureViewRef
+        if (tv != null && tv.isAvailable && tv.surfaceTexture != null) {
+            prepareInto(tv, tv.surfaceTexture!!)
+        }
+        onDispose {
+            releasePlayer()
         }
     }
 
@@ -239,29 +375,10 @@ fun VideoWallpaperView(
         factory = { ctx ->
             TextureView(ctx).also { tv ->
                 textureViewRef = tv
+                tv.isOpaque = true
                 tv.surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
-                        runCatching {
-                            val mp = MediaPlayer().apply {
-                                setSurface(Surface(surfaceTexture))
-                                setDataSource(videoFile.absolutePath)
-                                isLooping = true
-                                setVolume(0f, 0f)
-                                setOnVideoSizeChangedListener { _, w, h ->
-                                    videoW = w
-                                    videoH = h
-                                    updateMatrix(tv)
-                                }
-                                setOnPreparedListener { player ->
-                                    videoW = player.videoWidth
-                                    videoH = player.videoHeight
-                                    updateMatrix(tv)
-                                    if (autoplay) player.start() else player.seekTo(0)
-                                }
-                                prepareAsync()
-                            }
-                            mediaPlayerRef = mp
-                        }
+                        prepareInto(tv, surfaceTexture)
                     }
 
                     override fun onSurfaceTextureSizeChanged(surface: SurfaceTexture, width: Int, height: Int) {
@@ -269,11 +386,7 @@ fun VideoWallpaperView(
                     }
 
                     override fun onSurfaceTextureDestroyed(surface: SurfaceTexture): Boolean {
-                        runCatching {
-                            mediaPlayerRef?.stop()
-                            mediaPlayerRef?.release()
-                        }
-                        mediaPlayerRef = null
+                        releasePlayer()
                         return true
                     }
 

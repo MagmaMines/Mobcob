@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloseFullscreen
 import androidx.compose.material.icons.rounded.OpenInFull
@@ -75,6 +77,10 @@ fun SplitToolDock(
     onToggleFullscreen: () -> Unit,
     onClose: () -> Unit,
     modifier: Modifier = Modifier,
+    canGoBack: Boolean = false,
+    canGoForward: Boolean = false,
+    onBack: (() -> Unit)? = null,
+    onForward: (() -> Unit)? = null,
     content: @Composable () -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -179,6 +185,10 @@ fun SplitToolDock(
                             accent = accent,
                             showDragPill = false,
                             isFullscreen = isFullscreen,
+                            canGoBack = canGoBack,
+                            canGoForward = canGoForward,
+                            onBack = onBack,
+                            onForward = onForward,
                             onToggleFullscreen = onToggleFullscreen,
                             onClose = onClose
                         )
@@ -235,6 +245,10 @@ fun SplitToolDock(
                             accent = accent,
                             showDragPill = true,
                             isFullscreen = isFullscreen,
+                            canGoBack = canGoBack,
+                            canGoForward = canGoForward,
+                            onBack = onBack,
+                            onForward = onForward,
                             onToggleFullscreen = onToggleFullscreen,
                             onClose = onClose
                         )
@@ -255,6 +269,10 @@ private fun SplitDockHeader(
     accent: Color,
     showDragPill: Boolean,
     isFullscreen: Boolean,
+    canGoBack: Boolean,
+    canGoForward: Boolean,
+    onBack: (() -> Unit)?,
+    onForward: (() -> Unit)?,
     onToggleFullscreen: () -> Unit,
     onClose: () -> Unit
 ) {
@@ -280,9 +298,10 @@ private fun SplitDockHeader(
                 .height(48.dp)
                 .padding(start = Space.md, end = Space.xs),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(Space.sm)
+            horizontalArrangement = Arrangement.spacedBy(2.dp)
         ) {
             IconBadge(icon, accent, badgeSize = 26.dp, iconSize = 15.dp, cornerRadius = 8.dp)
+            Spacer(Modifier.width(6.dp))
             Text(
                 text = title,
                 style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
@@ -291,11 +310,37 @@ private fun SplitDockHeader(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.weight(1f)
             )
+            if (onBack != null || onForward != null) {
+                IconButton(
+                    onClick = { onBack?.invoke() },
+                    enabled = canGoBack && onBack != null,
+                    modifier = Modifier.testTag("split_page_undo")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Undo,
+                        contentDescription = "Undo to previous page",
+                        tint = if (canGoBack) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+                IconButton(
+                    onClick = { onForward?.invoke() },
+                    enabled = canGoForward && onForward != null,
+                    modifier = Modifier.testTag("split_page_redo")
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Rounded.Redo,
+                        contentDescription = "Redo to next page",
+                        tint = if (canGoForward) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
             Surface(
                 shape = RoundedCornerShape(99.dp),
                 color = MaterialTheme.colorScheme.surfaceContainerHigh,
                 modifier = Modifier
-                    .height(28.dp)
+                    .height(26.dp)
                     .padding(end = 2.dp)
             ) {
                 Box(

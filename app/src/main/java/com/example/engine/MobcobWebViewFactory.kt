@@ -50,6 +50,10 @@ object MobcobWebViewFactory {
 
     private var cachedDesktopUa: String? = null
     private var cachedMobileUa: String? = null
+    private val bgColorCache = java.util.WeakHashMap<WebView, Int>()
+    private val grayscaleCache = java.util.WeakHashMap<WebView, Boolean>()
+    private val cookieStateCache = java.util.WeakHashMap<WebView, Pair<Boolean, Boolean>>()
+    private var lastSwCacheMode: Int = Int.MIN_VALUE
 
     data class FileChooserRequest(
         val acceptTypes: Array<String>,
@@ -406,10 +410,15 @@ object MobcobWebViewFactory {
           ];
           var items = specs.map(function(s){
             var ok = has(s[2]);
-            var detail = ok ? 'Live in engine' : 'Unavailable / gated';
+            var detail = ok ? 'Native Chromium engine' : 'Unavailable in Android WebView';
             if (!ok && (s[0] === 'SharedArrayBuffer' || s[0] === 'Cross-Origin Isolated')) {
-              if (!window.isSecureContext) detail = 'Needs HTTPS secure context';
-              else if (!window.crossOriginIsolated) detail = 'Needs site COOP + COEP headers';
+              detail = !window.isSecureContext
+                ? 'Requires HTTPS secure context'
+                : 'Blocked by Android WebView (Chromium #40914606) — use Open in Browser';
+            } else if (!ok && (s[0] === 'Web Bluetooth' || s[0] === 'WebUSB' || s[0] === 'WebHID' || s[0] === 'Web Serial' || s[0] === 'Web NFC')) {
+              detail = 'Not exposed by Android WebView';
+            } else if (!ok && (s[0] === 'Battery Status' || s[0] === 'Web Share API' || s[0] === 'Vibration API')) {
+              detail = 'OS / WebView gated';
             }
             return { name: s[0], category: s[1], ok: ok, detail: detail };
           });
@@ -651,6 +660,7 @@ object MobcobWebViewFactory {
         fun onRendererCrash(tabId: String)
         fun onConsoleMessage(tabId: String, level: String, message: String, source: String, lineNumber: Int) {}
         fun getTabOverrides(tabId: String): Triple<Boolean?, Boolean?, Boolean?> // js, cookies, adblock
+        fun isBatterySaverActive(): Boolean = false
         fun isHttpOnceAllowed(url: String): Boolean
         fun onJsAlert(tabId: String, url: String, message: String, result: JsResult): Boolean = false
         fun onJsConfirm(tabId: String, url: String, message: String, result: JsResult): Boolean = false
@@ -673,7 +683,8 @@ object MobcobWebViewFactory {
         isPrivate: Boolean,
         isDesktop: Boolean,
         siteJsAllowed: Boolean? = null,
-        siteCookiesAllowed: Boolean? = null
+        siteCookiesAllowed: Boolean? = null,
+        isBatterySaverActive: Boolean = false
     ) {
         val context = webView.context
         val ws = webView.settings
@@ -715,7 +726,7 @@ object MobcobWebViewFactory {
         }
         ws.textZoom = clampedZoom
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            ws.offscreenPreRaster = settings.offscreenPreRaster
+            ws.offscreenPreRaster = settings.offscreenPreRaster && !isBatterySaverActive
         }
         ws.loadsImagesAutomatically = true
         ws.blockNetworkImage = settings.liteDataSaver
@@ -736,46 +747,67 @@ object MobcobWebViewFactory {
             }
         }
         // Keep a neutral white canvas when algorithmic darkening is off so logos/transparency never turn black
-        if (allowAlgoDark) {
-            webView.setBackgroundColor(android.graphics.Color.BLACK)
-        } else {
-            webView.setBackgroundColor(android.graphics.Color.WHITE)
+        val targetBg = if (allowAlgoDark) android.graphics.Color.BLACK else android.graphics.Color.WHITE
+        if (bgColorCache[webView] != targetBg) {
+            webView.setBackgroundColor(targetBg)
+            bgColorCache[webView] = targetBg
         }
 
-        // Hardware-accelerated Black & White (Grayscale / Monochrome) mode
-        if (settings.grayscaleMode) {
-            val matrix = android.graphics.ColorMatrix().apply { setSaturation(0f) }
-            val paint = android.graphics.Paint().apply {
-                colorFilter = android.graphics.ColorMatrixColorFilter(matrix)
+        // Hardware-accelerated Grayscale mode — only change layer type when state flips
+        if (grayscaleCache[webView] != settings.grayscaleMode) {
+            grayscaleCache[webView] = settings.grayscaleMode
+            if (settings.grayscaleMode) {
+                val matrix = android.graphics.ColorMatrix().apply { setSaturation(0f) }
+                val paint = android.graphics.Paint().apply {
+                    colorFilter = android.graphics.ColorMatrixColorFilter(matrix)
+                }
+                webView.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, paint)
+            } else {
+                webView.setLayerType(android.view.View.LAYER_TYPE_NONE, null)
             }
-            webView.setLayerType(android.view.View.LAYER_TYPE_HARDWARE, paint)
-        } else {
-            webView.setLayerType(android.view.View.LAYER_TYPE_NONE, null)
         }
 
         val offline = !isNetworkOnline(context) || settings.offlineFirstMode
-        ws.cacheMode = when {
+        val targetCacheMode = when {
             isPrivate -> WebSettings.LOAD_NO_CACHE
             offline -> WebSettings.LOAD_CACHE_ELSE_NETWORK
             else -> WebSettings.LOAD_DEFAULT
         }
+        if (ws.cacheMode != targetCacheMode) {
+            ws.cacheMode = targetCacheMode
+        }
 
-        ws.userAgentString = if (isDesktop) buildChromeDesktopUserAgent(context) else buildChromeMobileUserAgent(context)
+        val targetUa = if (isDesktop) buildChromeDesktopUserAgent(context) else buildChromeMobileUserAgent(context)
+        if (ws.userAgentString != targetUa) {
+            ws.userAgentString = targetUa
+        }
 
-        // First-party session cookies enabled by default for site compatibility; third-party stays blocked
-        val effectiveCookies = siteCookiesAllowed ?: settings.acceptCookies
-        val cookieManager = CookieManager.getInstance()
-        cookieManager.setAcceptCookie(effectiveCookies)
-        cookieManager.setAcceptThirdPartyCookies(
-            webView,
-            effectiveCookies && settings.thirdPartyCookies && !isPrivate
-        )
+        // Avoid expensive CookieManager IPC / flush() on normal allowed navigations
+        val currentHost = runCatching { Uri.parse(webView.url.orEmpty()).host.orEmpty() }.getOrDefault("")
+        val hostBlocked = WebPlatformBridge.isCookieBlockedForHost(currentHost)
+        val effectiveCookies = (siteCookiesAllowed ?: settings.acceptCookies) && !hostBlocked
+        val effectiveThirdParty = effectiveCookies && settings.thirdPartyCookies && !isPrivate
+        val prevCookiePair = cookieStateCache[webView]
+        if (prevCookiePair == null || prevCookiePair.first != effectiveCookies || prevCookiePair.second != effectiveThirdParty) {
+            val cookieManager = CookieManager.getInstance()
+            cookieManager.setAcceptCookie(effectiveCookies)
+            cookieManager.setAcceptThirdPartyCookies(webView, effectiveThirdParty)
+            cookieStateCache[webView] = effectiveCookies to effectiveThirdParty
+        }
+        if (!effectiveCookies && currentHost.isNotBlank() && (siteCookiesAllowed == false || hostBlocked)) {
+            WebPlatformBridge.expireCookiesForHost(currentHost, webView.url)
+        }
 
-        runCatching {
-            val swSettings = ServiceWorkerController.getInstance().serviceWorkerWebSettings
-            swSettings.allowContentAccess = true
-            swSettings.allowFileAccess = false
-            swSettings.cacheMode = ws.cacheMode
+        val swTargetCacheMode = if (offline) WebSettings.LOAD_CACHE_ELSE_NETWORK else WebSettings.LOAD_DEFAULT
+        if (lastSwCacheMode != swTargetCacheMode) {
+            lastSwCacheMode = swTargetCacheMode
+            runCatching {
+                val swSettings = ServiceWorkerController.getInstance().serviceWorkerWebSettings
+                swSettings.allowContentAccess = true
+                swSettings.allowFileAccess = false
+                swSettings.blockNetworkLoads = false
+                swSettings.cacheMode = swTargetCacheMode
+            }
         }
     }
 
@@ -791,6 +823,9 @@ object MobcobWebViewFactory {
         val webView = WebView(context).apply {
             isFocusable = true
             isFocusableInTouchMode = true
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            scrollBarStyle = View.SCROLLBARS_INSIDE_OVERLAY
+            isVerticalScrollBarEnabled = true
             layoutParams = android.widget.FrameLayout.LayoutParams(
                 android.view.ViewGroup.LayoutParams.MATCH_PARENT,
                 android.view.ViewGroup.LayoutParams.MATCH_PARENT
@@ -799,7 +834,8 @@ object MobcobWebViewFactory {
         }
 
         val (jsOv, cookieOv, _) = callbacks.getTabOverrides(tabId)
-        applySettings(webView, settingsProvider(), isPrivate, isDesktop, jsOv, cookieOv)
+        applySettings(webView, settingsProvider(), isPrivate, isDesktop, jsOv, cookieOv, callbacks.isBatterySaverActive())
+        WebPlatformBridge.ensureServiceWorkerClient(settingsProvider)
 
         webView.addJavascriptInterface(
             object {
@@ -891,36 +927,32 @@ object MobcobWebViewFactory {
                 view: WebView?,
                 request: WebResourceRequest?
             ): WebResourceResponse? {
-                if (request == null || request.isForMainFrame) {
-                    return null
-                }
+                if (request == null || request.isForMainFrame) return null
                 val cfg = settingsProvider()
+                val (_, _, adBlockOverride) = callbacks.getTabOverrides(tabId)
+                val blockAds = adBlockOverride ?: cfg.adBlockerEnabled
+                if (!blockAds && !cfg.trackerShield) return null
                 val reqUrl = request.url ?: return null
                 val host = reqUrl.host ?: return null
                 val path = reqUrl.path.orEmpty()
-                val (_, _, adBlockOverride) = callbacks.getTabOverrides(tabId)
-                val blockAds = adBlockOverride ?: cfg.adBlockerEnabled
                 if (AdBlocker.shouldBlock(host, path, blockAds, cfg.trackerShield)) {
                     callbacks.onTrackerBlocked(tabId)
                     val mime = AdBlocker.blockedResponseMime(path)
                     val body = when (mime) {
-                        "application/javascript" -> "/* blocked */".toByteArray()
-                        "application/json" -> "{}".toByteArray()
-                        else -> ByteArray(0)
+                        "application/javascript" -> WebPlatformBridge.BLOCKED_JS_BYTES
+                        "application/json" -> WebPlatformBridge.BLOCKED_JSON_BYTES
+                        else -> WebPlatformBridge.EMPTY_BYTES
                     }
                     return WebResourceResponse(
                         mime,
                         "utf-8",
                         200,
                         "OK",
-                        mapOf(
-                            "Access-Control-Allow-Origin" to "*",
-                            "Cross-Origin-Resource-Policy" to "cross-origin"
-                        ),
+                        WebPlatformBridge.BLOCKED_HEADERS,
                         ByteArrayInputStream(body)
                     )
                 }
-                return super.shouldInterceptRequest(view, request)
+                return null
             }
 
             override fun shouldOverrideUrlLoading(
@@ -986,6 +1018,29 @@ object MobcobWebViewFactory {
                 if (!url.isNullOrBlank() && !url.startsWith("chrome-error://", ignoreCase = true)) {
                     callbacks.onPageStarted(tabId, url)
                     callbacks.onNavStateChanged(tabId, view?.canGoBack() == true, view?.canGoForward() == true)
+                    val host = runCatching { Uri.parse(url).host.orEmpty() }.getOrDefault("")
+                    val (_, cookieOv, _) = callbacks.getTabOverrides(tabId)
+                    val cfg = settingsProvider()
+                    val hostBlocked = WebPlatformBridge.isCookieBlockedForHost(host)
+                    val cookiesAllowed = (cookieOv ?: cfg.acceptCookies) && !hostBlocked
+                    val thirdPartyAllowed = cookiesAllowed && cfg.thirdPartyCookies && !isPrivate
+                    if (view != null) {
+                        val prev = cookieStateCache[view]
+                        if (prev == null || prev.first != cookiesAllowed || prev.second != thirdPartyAllowed) {
+                            runCatching {
+                                val cm = CookieManager.getInstance()
+                                cm.setAcceptCookie(cookiesAllowed)
+                                cm.setAcceptThirdPartyCookies(view, thirdPartyAllowed)
+                                cookieStateCache[view] = cookiesAllowed to thirdPartyAllowed
+                            }
+                        }
+                    }
+                    if (!cookiesAllowed && host.isNotBlank() && (cookieOv == false || hostBlocked)) {
+                        WebPlatformBridge.expireCookiesForHost(host, url)
+                    }
+                    if (!cookiesAllowed && view?.settings?.javaScriptEnabled == true && !url.startsWith("file://")) {
+                        view.evaluateJavascript(WebPlatformBridge.COOKIE_BLOCK_JS, null)
+                    }
                 }
             }
 
@@ -1021,10 +1076,21 @@ object MobcobWebViewFactory {
                     }
                     view.setInitialScale(0)
                 }
-                val (_, _, adOvNow) = callbacks.getTabOverrides(tabId)
+                val (_, cookieOvNow, adOvNow) = callbacks.getTabOverrides(tabId)
+                val hostNow = runCatching { Uri.parse(finalUrl).host.orEmpty() }.getOrDefault("")
+                val hostBlockedNow = WebPlatformBridge.isCookieBlockedForHost(hostNow)
+                val cookiesAllowedNow = (cookieOvNow ?: cfg.acceptCookies) && !hostBlockedNow
                 val jsActive = view?.settings?.javaScriptEnabled == true
-                if (jsActive && !finalUrl.startsWith("file://") && (adOvNow ?: cfg.adBlockerEnabled)) {
-                    view?.evaluateJavascript(AdBlocker.COSMETIC_HIDE_JS, null)
+                if (jsActive && !finalUrl.startsWith("file://")) {
+                    if (!cookiesAllowedNow) {
+                        view?.evaluateJavascript(WebPlatformBridge.COOKIE_BLOCK_JS, null)
+                        if (hostNow.isNotBlank() && (cookieOvNow == false || hostBlockedNow)) {
+                            WebPlatformBridge.expireCookiesForHost(hostNow, finalUrl)
+                        }
+                    }
+                    if (adOvNow ?: cfg.adBlockerEnabled) {
+                        view?.evaluateJavascript(AdBlocker.COSMETIC_HIDE_JS, null)
+                    }
                 }
             }
 

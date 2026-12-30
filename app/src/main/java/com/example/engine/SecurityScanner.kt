@@ -41,6 +41,7 @@ object SecurityScanner {
         "fbclid", "gclid", "dclid", "msclkid", "ttclid", "yclid",
         "igshid", "mc_eid", "oly_anon_id", "mkt_tok"
     )
+    private val DECOY_EXTENSIONS = hashSetOf("pdf", "jpg", "jpeg", "png", "mp4", "mp3", "doc", "docx", "txt", "zip")
     private val IP_REGEX = Regex("^(\\d{1,3}\\.){3}\\d{1,3}$")
 
     fun scanUrl(url: String, blockedTrackerCount: Int = 0): SecurityAssessment {
@@ -180,7 +181,7 @@ object SecurityScanner {
         // Double extension check (e.g., invoice.pdf.exe, photo.jpg.apk)
         if (parts.size >= 3) {
             val prev = parts[parts.size - 2]
-            if (ext in DANGEROUS_EXTENSIONS && prev in setOf("pdf", "jpg", "jpeg", "png", "mp4", "mp3", "doc", "docx", "txt", "zip")) {
+            if (ext in DANGEROUS_EXTENSIONS && prev in DECOY_EXTENSIONS) {
                 score += 4
                 reasons.add("Disguised double extension (.$prev.$ext) — common malware trick.")
                 tags.add("Double ext")

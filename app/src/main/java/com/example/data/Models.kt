@@ -67,9 +67,41 @@ enum class HomepageWallpaper(val id: String, val label: String) {
     AURORA("AURORA", "Aurora"),
     ALPINE("ALPINE", "Alpine"),
     OBSIDIAN("OBSIDIAN", "Glass"),
+    CUSTOM_GRADIENT("CUSTOM_GRADIENT", "Gradient"),
     CUSTOM_IMAGE("CUSTOM_IMAGE", "Photo"),
     CUSTOM_VIDEO("CUSTOM_VIDEO", "Video")
 }
+
+enum class BatterySaverMode(val id: String, val label: String) {
+    AUTO("AUTO", "Auto (OS)"),
+    ON("ON", "On"),
+    OFF("OFF", "Off")
+}
+
+enum class BrowserEngine(val id: String, val label: String, val description: String) {
+    GECKOVIEW("GECKOVIEW", "GeckoView (Firefox)", "Full engine · SharedArrayBuffer, COOP/COEP & Service Workers"),
+    WEBVIEW("WEBVIEW", "Android WebView", "Lightweight system Chromium engine")
+}
+
+data class MemoryTelemetrySnapshot(
+    val appUsedMb: Long = 0L,
+    val deviceTotalMb: Long = 0L,
+    val deviceAvailableMb: Long = 0L,
+    val perTabBudgetMb: Int = 3072,
+    val effectivePerTabCapMb: Int = 3072,
+    val liveTabWorkers: Int = 1,
+    val maxParallelWorkers: Int = 4,
+    val isLowMemory: Boolean = false
+)
+
+val CURATED_WALLPAPER_GRADIENTS = listOf(
+    Pair(0xFF1D4ED8L, 0xFF06B6D4L), // Cobalt -> Cyan
+    Pair(0xFF0F172AL, 0xFF2563EBL), // Midnight -> Blue
+    Pair(0xFF4F46E5L, 0xFFEC4899L), // Indigo -> Rose
+    Pair(0xFF0F766EL, 0xFF38BDF8L), // Teal -> Sky
+    Pair(0xFF7C3AEDL, 0xFF06B6D4L), // Violet -> Aqua
+    Pair(0xFFEA580CL, 0xFFDB2777L)  // Sunset -> Magenta
+)
 
 data class PageAudioState(
     val isVisible: Boolean = false,
@@ -282,6 +314,11 @@ data class BrowserSettings(
     val wallpaperCropOffsetX: Float = 0f,
     val wallpaperCropOffsetY: Float = 0f,
     val wallpaperDimAlpha: Float = 0.28f,
+    val wallpaperGradientStartHex: Long = 0xFF1D4ED8L,
+    val wallpaperGradientEndHex: Long = 0xFF06B6D4L,
+    val wallpaperGradientAngle: Float = 135f,
+    val wallpaperGradientBlendOnMedia: Boolean = true,
+    val wallpaperAppWideEnabled: Boolean = false,
     val offscreenPreRaster: Boolean = true,
     val liteDataSaver: Boolean = false,
     val encryptHistoryAtRest: Boolean = true,
@@ -290,7 +327,10 @@ data class BrowserSettings(
     val oledDarkMode: Boolean = false,
     val grayscaleMode: Boolean = false,
     val safetyAlertsEnabled: Boolean = false,
-    val openLinksInApps: Boolean = true
+    val openLinksInApps: Boolean = true,
+    val perTabRamLimitMb: Int = 3072,
+    val batterySaverMode: String = BatterySaverMode.AUTO.id,
+    val browserEngine: String = BrowserEngine.GECKOVIEW.id
 )
 
 enum class WebJsDialogKind { ALERT, CONFIRM, PROMPT, BEFORE_UNLOAD }

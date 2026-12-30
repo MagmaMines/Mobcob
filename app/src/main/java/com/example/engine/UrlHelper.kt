@@ -11,6 +11,10 @@ import java.net.URLEncoder
 
 object UrlHelper {
 
+    private val HOST_REGEX = Regex("^[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}(/.*)?$")
+    private val SANITIZE_FILENAME_REGEX = Regex("[^A-Za-z0-9._-]")
+    private val SAFE_WEB_SCHEMES = hashSetOf("http", "https", "file", "about", "data", "blob", "javascript")
+
     fun isInternalUrl(url: String): Boolean {
         return url == MOBCOB_HOME_URL ||
             url == MOBCOB_PYTHON_URL ||
@@ -143,7 +147,7 @@ object UrlHelper {
     fun looksLikeHost(input: String): Boolean {
         val t = input.trim()
         if (t.isEmpty() || t.contains(' ')) return false
-        return t.contains('.') && Regex("^[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}(/.*)?$").matches(t)
+        return t.contains('.') && HOST_REGEX.matches(t)
     }
 
     fun initialLetter(title: String, url: String): String {
@@ -158,7 +162,7 @@ object UrlHelper {
 
     fun isSafeWebScheme(uri: Uri): Boolean {
         val scheme = uri.scheme?.lowercase() ?: return false
-        return scheme in setOf("http", "https", "file", "about", "data", "blob", "javascript")
+        return scheme in SAFE_WEB_SCHEMES
     }
 
     fun formatBytes(bytes: Long): String {
@@ -171,7 +175,7 @@ object UrlHelper {
     }
 
     fun sanitizeFileName(raw: String): String {
-        return raw.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        return raw.replace(SANITIZE_FILENAME_REGEX, "_")
             .take(64)
             .ifBlank { "mobcob_page" }
     }

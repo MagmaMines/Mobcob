@@ -18,6 +18,8 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
 import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.floor
 import kotlin.math.max
 
@@ -29,14 +31,14 @@ object BrowserWorkerPool {
 
     private const val DOWNLOAD_CHANNEL_ID = "mobcob_downloads"
     private const val PHI_INV = 0.6180339887
-    private var notificationCounter = 4100
+    private val HEX_CHARS = "0123456789abcdef".toCharArray()
+    private val notificationCounter = AtomicInteger(4100)
 
     val cpuCores: Int = Runtime.getRuntime().availableProcessors().coerceAtLeast(2)
     val computeParallelism: Int = max(2, floor(cpuCores * PHI_INV).toInt())
     val ioParallelism: Int = max(3, (cpuCores / 2).coerceAtMost(6))
 
-    @Volatile
-    private var emaLatencyMs: Double = 14.0
+    private val emaLatencyBits = AtomicLong(java.lang.Double.doubleToRawLongBits(14.0))
 
     @OptIn(ExperimentalCoroutinesApi::class)
     val computeDispatcher: CoroutineDispatcher =
@@ -46,11 +48,14 @@ object BrowserWorkerPool {
     val ioDispatcher: CoroutineDispatcher =
         Dispatchers.IO.limitedParallelism(ioParallelism)
 
-    fun avgLatencyMs(): Double = emaLatencyMs
+    fun avgLatencyMs(): Double = java.lang.Double.longBitsToDouble(emaLatencyBits.get())
 
     private fun recordLatency(elapsedMs: Double) {
-        // Alpha = 0.25 smoothed exponential moving average
-        emaLatencyMs = 0.75 * emaLatencyMs + 0.25 * elapsedMs
+        while (true) {
+            val prevBits = emaLatencyBits.get()
+            val next = 0.75 * java.lang.Double.longBitsToDouble(prevBits) + 0.25 * elapsedMs
+            if (emaLatencyBits.compareAndSet(prevBits, java.lang.Double.doubleToRawLongBits(next))) break
+        }
     }
 
     suspend fun hashPin(pin: String): String = withContext(computeDispatcher) {
@@ -58,8 +63,14 @@ object BrowserWorkerPool {
         val salt = "mobcob.fons.publicus.vault.v1:"
         val bytes = MessageDigest.getInstance("SHA-256")
             .digest((salt + pin).toByteArray(Charsets.UTF_8))
+        val out = CharArray(bytes.size * 2)
+        for (i in bytes.indices) {
+            val v = bytes[i].toInt() and 0xFF
+            out[i * 2] = HEX_CHARS[v ushr 4]
+            out[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+        }
         recordLatency((System.nanoTime() - t0) / 1_000_000.0)
-        bytes.joinToString("") { "%02x".format(it) }
+        String(out)
     }
 
     suspend fun fetchSearchSuggestions(query: String): List<String> = withContext(ioDispatcher) {
@@ -69,26 +80,27 @@ object BrowserWorkerPool {
         val result = runCatching {
             val encoded = URLEncoder.encode(trimmed, "UTF-8")
             val url = URL("https://duckduckgo.com/ac/?q=$encoded&type=list")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
-                connectTimeout = 2000
-                readTimeout = 2000
-                requestMethod = "GET"
-                setRequestProperty("Accept", "application/json")
-            }
-            if (conn.responseCode != 200) {
-                conn.disconnect()
-                return@runCatching emptyList()
-            }
-            val body = conn.inputStream.bufferedReader().use { it.readText() }
-            conn.disconnect()
-            val arr = JSONArray(body)
-            if (arr.length() < 2) return@runCatching emptyList()
-            val suggestions = arr.getJSONArray(1)
-            buildList {
-                for (i in 0 until suggestions.length().coerceAtMost(12)) {
-                    val s = suggestions.optString(i)
-                    if (s.isNotBlank()) add(s)
+            var conn: HttpURLConnection? = null
+            try {
+                conn = (url.openConnection() as HttpURLConnection).apply {
+                    connectTimeout = 2000
+                    readTimeout = 2000
+                    requestMethod = "GET"
+                    setRequestProperty("Accept", "application/json")
                 }
+                if (conn.responseCode != 200) return@runCatching emptyList()
+                val body = conn.inputStream.bufferedReader().use { it.readText() }
+                val arr = JSONArray(body)
+                if (arr.length() < 2) return@runCatching emptyList()
+                val suggestions = arr.getJSONArray(1)
+                buildList {
+                    for (i in 0 until suggestions.length().coerceAtMost(12)) {
+                        val s = suggestions.optString(i)
+                        if (s.isNotBlank()) add(s)
+                    }
+                }
+            } finally {
+                conn?.disconnect()
             }
         }.getOrDefault(emptyList())
         recordLatency((System.nanoTime() - t0) / 1_000_000.0)
@@ -117,7 +129,7 @@ object BrowserWorkerPool {
         }
     }
 
-    fun nextNotificationId(): Int = notificationCounter++
+    fun nextNotificationId(): Int = notificationCounter.getAndIncrement()
 
     private fun canPostNotifications(context: Context): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {

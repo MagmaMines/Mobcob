@@ -41,6 +41,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -61,8 +62,12 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.unit.dp
+import com.example.data.BrowserSettings
+import com.example.data.HomepageWallpaper
 import com.example.ui.theme.PrivateAccent
 import com.example.ui.theme.Space
+
+val LocalAppWallpaperSettings = compositionLocalOf<BrowserSettings?> { null }
 
 /**
  * Unified opaque atmospheric backdrop with GPU-drawn radial aurora orbs so every overlay
@@ -80,56 +85,63 @@ fun MobcobAmbientBackdrop(
     val primary = if (isPrivate) PrivateAccent else MaterialTheme.colorScheme.primary
     val secondary = if (isPrivate) Color(0xFFEC4899) else MaterialTheme.colorScheme.secondary
     val tertiary = if (isPrivate) Color(0xFF4F46E5) else MaterialTheme.colorScheme.tertiary
+    val appWp = LocalAppWallpaperSettings.current
+    val showAppWideWallpaper = !isPrivate &&
+        appWp != null &&
+        appWp.wallpaperAppWideEnabled &&
+        appWp.homepageWallpaper != HomepageWallpaper.NONE.id
 
     Box(
         modifier = modifier
             .fillMaxSize()
             .background(bg)
             .drawBehind {
-                val w = size.width
-                val h = size.height
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            primary.copy(alpha = when {
-                                isPrivate -> 0.34f
-                                isDark -> 0.28f
-                                else -> 0.20f
-                            }),
-                            Color.Transparent
-                        ),
-                        center = Offset(w * 0.12f, h * 0.04f),
-                        radius = w * 0.96f
+                if (!showAppWideWallpaper) {
+                    val w = size.width
+                    val h = size.height
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                primary.copy(alpha = when {
+                                    isPrivate -> 0.34f
+                                    isDark -> 0.28f
+                                    else -> 0.20f
+                                }),
+                                Color.Transparent
+                            ),
+                            center = Offset(w * 0.12f, h * 0.04f),
+                            radius = w * 0.96f
+                        )
                     )
-                )
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            secondary.copy(alpha = when {
-                                isPrivate -> 0.24f
-                                isDark -> 0.20f
-                                else -> 0.16f
-                            }),
-                            Color.Transparent
-                        ),
-                        center = Offset(w * 0.95f, h * 0.22f),
-                        radius = w * 0.82f
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                secondary.copy(alpha = when {
+                                    isPrivate -> 0.24f
+                                    isDark -> 0.20f
+                                    else -> 0.16f
+                                }),
+                                Color.Transparent
+                            ),
+                            center = Offset(w * 0.95f, h * 0.22f),
+                            radius = w * 0.82f
+                        )
                     )
-                )
-                drawRect(
-                    brush = Brush.radialGradient(
-                        colors = listOf(
-                            tertiary.copy(alpha = when {
-                                isPrivate -> 0.22f
-                                isDark -> 0.18f
-                                else -> 0.14f
-                            }),
-                            Color.Transparent
-                        ),
-                        center = Offset(w * 0.45f, h * 0.96f),
-                        radius = w * 0.88f
+                    drawRect(
+                        brush = Brush.radialGradient(
+                            colors = listOf(
+                                tertiary.copy(alpha = when {
+                                    isPrivate -> 0.22f
+                                    isDark -> 0.18f
+                                    else -> 0.14f
+                                }),
+                                Color.Transparent
+                            ),
+                            center = Offset(w * 0.45f, h * 0.96f),
+                            radius = w * 0.88f
+                        )
                     )
-                )
+                }
             }
             .clickable(
                 interactionSource = remember { MutableInteractionSource() },
@@ -137,6 +149,19 @@ fun MobcobAmbientBackdrop(
                 onClick = {}
             )
     ) {
+        if (showAppWideWallpaper && appWp != null) {
+            HomepageBackgroundLayer(
+                settings = appWp.copy(wallpaperAppWideEnabled = false),
+                isPrivate = false,
+                isBatterySaverActive = true,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(bg.copy(alpha = if (isDark) 0.72f else 0.78f))
+            )
+        }
         CompositionLocalProvider(LocalContentColor provides MaterialTheme.colorScheme.onBackground) {
             content()
         }
