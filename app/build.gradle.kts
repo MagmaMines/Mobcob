@@ -76,6 +76,7 @@ android {
   packaging {
     jniLibs {
       useLegacyPackaging = true
+      excludes += listOf("lib/x86/**")
     }
     resources {
       excludes += listOf(
@@ -85,14 +86,6 @@ android {
         "DebugProbesKt.bin"
       )
     }
-  }
-}
-
-androidComponents {
-  onVariants(selector().withBuildType("debug")) { variant ->
-    variant.packaging.jniLibs.excludes.addAll(
-      listOf("lib/armeabi-v7a/**", "lib/x86/**", "lib/arm64-v8a/**")
-    )
   }
 }
 
