@@ -69,7 +69,7 @@ fun DocsSheet(
                         icon = Icons.Outlined.Terminal,
                         accent = Color(0xFF0F766E),
                         title = "155+ Web APIs · 1,000+ Window Objects",
-                        body = "Inspect live Chromium APIs and every global window interface with instant search.",
+                        body = "Inspect live GeckoView APIs and every global window interface with instant search.",
                         actionLabel = "Open API Explorer",
                         onAction = onOpenDiagnostics
                     )
@@ -109,7 +109,7 @@ fun DocsSheet(
                         icon = Icons.Outlined.Gavel,
                         accent = Color(0xFFB45309),
                         title = "Licenses & Credits",
-                        body = "Libraries, bundled fonts, Chromium & Mobcob assets.",
+                        body = "Libraries, bundled fonts, Mozilla GeckoView & Mobcob assets.",
                         actionLabel = "View Licenses",
                         onAction = onOpenLicenses
                     )

@@ -12,6 +12,8 @@ import com.example.R
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import java.net.HttpURLConnection
@@ -49,6 +51,21 @@ object BrowserWorkerPool {
         Dispatchers.IO.limitedParallelism(ioParallelism)
 
     fun avgLatencyMs(): Double = java.lang.Double.longBitsToDouble(emaLatencyBits.get())
+
+    suspend fun <T, R> processInWorkerChunks(
+        items: List<T>,
+        chunkSize: Int = (items.size / computeParallelism).coerceAtLeast(16),
+        transform: (T) -> R
+    ): List<R> = withContext(computeDispatcher) {
+        if (items.size <= chunkSize) return@withContext items.map(transform)
+        val t0 = System.nanoTime()
+        val chunks = items.chunked(chunkSize)
+        val out = chunks.map { chunk ->
+            async(computeDispatcher) { chunk.map(transform) }
+        }.awaitAll().flatten()
+        recordLatency((System.nanoTime() - t0) / 1_000_000.0)
+        out
+    }
 
     private fun recordLatency(elapsedMs: Double) {
         while (true) {

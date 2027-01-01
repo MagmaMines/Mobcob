@@ -79,8 +79,36 @@ enum class BatterySaverMode(val id: String, val label: String) {
 }
 
 enum class BrowserEngine(val id: String, val label: String, val description: String) {
-    GECKOVIEW("GECKOVIEW", "GeckoView (Firefox)", "Full engine · SharedArrayBuffer, COOP/COEP & Service Workers"),
-    WEBVIEW("WEBVIEW", "Android WebView", "Lightweight system Chromium engine")
+    CHROMIUM(
+        "CHROMIUM",
+        "Chromium (AndroidX WebKit)",
+        "Official Blink/V8 engine · Multi-Profile, Safe Browsing, Service Workers & live security updates"
+    )
+}
+
+enum class PrivacyPreset(val id: String, val label: String, val summary: String) {
+    STANDARD(
+        "STANDARD",
+        "Balanced",
+        "Best compatibility · blocks ads, trackers, 3P cookies & LAN probes"
+    ),
+    STRICT(
+        "STRICT",
+        "Strict",
+        "Adds fingerprint farbling, hardware shield, WebRTC & referrer trim"
+    ),
+    LOCKDOWN(
+        "LOCKDOWN",
+        "Lockdown",
+        "Adds letterboxing, bounce wipe, autoplay off & cookie wipe on exit"
+    )
+}
+
+enum class TabContainer(val id: String, val label: String, val profileName: String, val accentHex: Long) {
+    PERSONAL("PERSONAL", "Personal", "Default", 0xFF1D4ED8),
+    WORK("WORK", "Work", "mobcob_container_work", 0xFF0F766E),
+    SHOPPING("SHOPPING", "Shopping", "mobcob_container_shopping", 0xFFB45309),
+    BANKING("BANKING", "Banking", "mobcob_container_banking", 0xFF059669)
 }
 
 data class MemoryTelemetrySnapshot(
@@ -174,6 +202,10 @@ data class BrowserTab(
     val url: String = MOBCOB_HOME_URL,
     val title: String = "Start Page",
     val isPrivate: Boolean = false,
+    val isSandboxed: Boolean = false,
+    val sandboxReasons: List<String> = emptyList(),
+    val sandboxActions: List<String> = emptyList(),
+    val isAtTop: Boolean = true,
     val isPinned: Boolean = false,
     val isDesktopMode: Boolean = false,
     val groupName: String = "General",
@@ -189,7 +221,8 @@ data class BrowserTab(
     val siteJsAllowed: Boolean? = null,
     val siteCookiesAllowed: Boolean? = null,
     val siteAdBlockEnabled: Boolean? = null,
-    val isMuted: Boolean = false
+    val isMuted: Boolean = false,
+    val containerId: String = TabContainer.PERSONAL.id
 )
 
 @Entity(tableName = "bookmarks")
@@ -264,6 +297,20 @@ data class BrowserAccountEntity(
     val createdAt: Long = System.currentTimeMillis()
 )
 
+@Entity(tableName = "security_audits")
+data class SecurityAuditEntity(
+    @PrimaryKey(autoGenerate = true) val id: Long = 0,
+    val url: String,
+    val host: String,
+    val title: String = "",
+    val riskLevel: String = "CAUTION", // "SAFE", "CAUTION", "DANGER"
+    val summary: String = "",
+    val reasons: String = "",
+    val sandboxActions: String = "",
+    val status: String = "Sandboxed", // "Sandboxed", "Allowed", "Blocked"
+    val timestamp: Long = System.currentTimeMillis()
+)
+
 data class ReaderArticle(
     val title: String,
     val byline: String,
@@ -294,6 +341,12 @@ data class BrowserSettings(
     val blockPopups: Boolean = true,
     val blockAutoplay: Boolean = true,
     val webrtcPrivacyMode: Boolean = true,
+    val dohEnabled: Boolean = true,
+    val dohProviderUrl: String = "https://mozilla.cloudflare-dns.com/dns-query",
+    val fingerprintShield: Boolean = true,
+    val blockWifiConnectionApi: Boolean = true,
+    val autoSandboxSuspiciousUrls: Boolean = true,
+    val askBeforeUnsafeUrl: Boolean = true,
     val adBlockerEnabled: Boolean = true,
     val trackerShield: Boolean = true,
     val offlineFirstMode: Boolean = false,
@@ -330,7 +383,18 @@ data class BrowserSettings(
     val openLinksInApps: Boolean = true,
     val perTabRamLimitMb: Int = 3072,
     val batterySaverMode: String = BatterySaverMode.AUTO.id,
-    val browserEngine: String = BrowserEngine.GECKOVIEW.id
+    val browserEngine: String = BrowserEngine.CHROMIUM.id,
+    val crossOriginIsolatedOrigins: Set<String> = emptySet(),
+    val privacyPreset: String = PrivacyPreset.STANDARD.id,
+    val stripTrackingOnNavigate: Boolean = true,
+    val trimReferrerHeader: Boolean = true,
+    val farblingEnabled: Boolean = false,
+    val blockHardwareApis: Boolean = false,
+    val letterboxingEnabled: Boolean = false,
+    val blockLocalNetworkAccess: Boolean = true,
+    val customProxyRule: String = "",
+    val blockPrivateScreenshots: Boolean = true,
+    val bounceTrackingMitigation: Boolean = true
 )
 
 enum class WebJsDialogKind { ALERT, CONFIRM, PROMPT, BEFORE_UNLOAD }
@@ -342,6 +406,71 @@ data class WebJsDialogState(
     val originHost: String,
     val message: String,
     val defaultValue: String = ""
+)
+
+enum class UnsafeUrlDecision { CANCEL, OPEN_SANDBOX, OPEN_NORMALLY }
+
+data class PendingUnsafeUrlPrompt(
+    val id: Long = System.nanoTime(),
+    val url: String,
+    val host: String,
+    val assessment: com.example.engine.SecurityAssessment,
+    val isPopup: Boolean = false,
+    val onDecision: (UnsafeUrlDecision) -> Unit
+)
+
+data class PendingPopupPrompt(
+    val id: Long = System.nanoTime(),
+    val url: String,
+    val host: String,
+    val assessment: com.example.engine.SecurityAssessment,
+    val onDecision: (allow: Boolean, inSandbox: Boolean) -> Unit
+)
+
+data class ChoicePromptOption(
+    val id: String,
+    val label: String,
+    val selected: Boolean,
+    val disabled: Boolean,
+    val isSeparator: Boolean = false
+)
+
+data class PendingChoicePrompt(
+    val id: Long = System.nanoTime(),
+    val title: String,
+    val message: String,
+    val multiple: Boolean,
+    val options: List<ChoicePromptOption>,
+    val onConfirm: (List<String>) -> Unit,
+    val onCancel: () -> Unit
+)
+
+data class PendingDateTimePrompt(
+    val id: Long = System.nanoTime(),
+    val title: String,
+    val kindLabel: String,
+    val inputHint: String,
+    val defaultValue: String,
+    val onConfirm: (String) -> Unit,
+    val onCancel: () -> Unit
+)
+
+data class PendingColorPrompt(
+    val id: Long = System.nanoTime(),
+    val title: String,
+    val defaultColorHex: String,
+    val predefined: List<String>,
+    val onConfirm: (String) -> Unit,
+    val onCancel: () -> Unit
+)
+
+data class PendingAuthPrompt(
+    val id: Long = System.nanoTime(),
+    val title: String,
+    val message: String,
+    val passwordOnly: Boolean,
+    val onConfirm: (username: String, password: String) -> Unit,
+    val onCancel: () -> Unit
 )
 
 data class PendingDownloadWarning(
@@ -376,6 +505,9 @@ data class PendingPermissionPrompt(
     val host: String,
     val permissionType: String,
     val label: String,
+    val warningReason: String = "",
+    val isSuspicious: Boolean = false,
+    val onSandboxInstead: (() -> Unit)? = null,
     val onDecision: (allow: Boolean, remember: Boolean) -> Unit
 )
 

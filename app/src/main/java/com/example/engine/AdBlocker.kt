@@ -1,8 +1,8 @@
 package com.example.engine
 
 /**
- * High-speed built-in ad, tracker, telemetry, and cryptominer domain blocker.
- * Designed for minimal allocations on WebView's IO thread (runs per subresource request).
+ * AdblockerPro-grade ad, tracker, telemetry, annoyance, and cryptominer blocker.
+ * Used natively by the Chromium (AndroidX WebKit) network request filter.
  */
 object AdBlocker {
 
@@ -18,8 +18,13 @@ object AdBlocker {
         "popads.net", "popcash.net", "propellerads.com", "exoclick.com", "juicyads.com",
         "trafficjunky.net", "adsterra.com", "highperformanceformat.com", "profitableratecpm.com",
         "ad-maven.com", "onclickalgo.com", "richpush.co", "pushwoosh.com",
+        "hilltopads.net", "monetag.com", "clickadu.com", "galaksion.com", "evadav.com",
+        "adcash.com", "adcolony.com", "unityads.unity3d.com", "vungle.com", "inmobi.com",
+        "applovin.com", "ironsrc.com", "chartboost.com", "tapjoy.com", "mopub.com",
+        "teads.tv", "spotxchange.com", "stickyadstv.com", "tremorhub.com", "kargo.com",
+        "undertone.com", "gumgum.com", "seedtag.com", "nativo.com", "connatix.com",
         "coinhive.com", "coin-hive.com", "jsecoin.com", "cryptoloot.pro", "crypto-loot.com",
-        "webminepool.com", "minero.cc", "authedmine.com", "miner.pr0gramm.com"
+        "webminepool.com", "minero.cc", "authedmine.com", "miner.pr0gramm.com", "moneroocean.stream"
     )
 
     private val TRACKER_DOMAINS = hashSetOf(
@@ -32,24 +37,45 @@ object AdBlocker {
         "snap.licdn.com", "ct.pinterest.com", "analytics.yahoo.com", "clarity.ms", "mc.yandex.ru",
         "metrica.yandex.com", "omtrdc.net", "demdex.net", "everesttech.net", "krxd.net",
         "bluekai.com", "exelator.com", "rlcdn.com", "crwdcntrl.net", "tapad.com",
-        "quantserve.com", "chartbeat.net", "chartbeat.com",
-        "fpjs.io", "fingerprintjs.com", "onesignal.com", "izooto.com", "subscribers.com"
+        "quantserve.com", "chartbeat.net", "chartbeat.com", "branch.io", "app.link",
+        "adjust.com", "appsflyer.com", "kochava.com", "singular.net", "tenjin.io",
+        "fpjs.io", "fingerprintjs.com", "onesignal.com", "izooto.com", "subscribers.com",
+        "permutive.com", "lotame.com", "zeotap.com", "liveramp.com", "agkn.com",
+        "doubleverify.com", "adsafeprotected.com", "integralads.com", "comscore.com"
     )
 
     private val BLOCKED_PATH_HINTS = arrayOf(
         "/pagead/", "/adsense/", "/adserver/", "/doubleclick/", "/tracking/pixel",
-        "/gtag/js", "/fbevents.js", "/prebid.js", "/popunder"
+        "/gtag/js", "/fbevents.js", "/prebid.js", "/popunder", "/popads",
+        "/ad-banner", "/native-ads", "/cryptonight"
     )
 
     private val SAFE_FIRST_PARTY_HOSTS = hashSetOf(
         "duckduckgo.com", "wikipedia.org", "wikimedia.org", "wikidata.org", "wiktionary.org",
         "youtube.com", "youtu.be", "googlevideo.com", "ytimg.com", "ggpht.com",
-        "gstatic.com", "fonts.googleapis.com", "fonts.gstatic.com"
+        "gstatic.com", "fonts.googleapis.com", "fonts.gstatic.com",
+        "translate.google.com", "translate.googleapis.com",
+        "cdnjs.cloudflare.com", "jsdelivr.net", "unpkg.com",
+        "fonts.bunny.net", "fonts.cdnfonts.com", "use.typekit.net", "p.typekit.net",
+        "fonts.adobe.com", "use.fontawesome.com", "kit.fontawesome.com",
+        "ka-f.fontawesome.com", "pro.fontawesome.com", "rsms.me",
+        "fast.fonts.net", "hello.myfonts.net", "cloud.typography.com", "fonts.net",
+        "ajax.googleapis.com", "code.jquery.com", "stackpath.bootstrapcdn.com",
+        "maxcdn.bootstrapcdn.com", "cdn.tailwindcss.com", "cdn.shopify.com",
+        "assets.vercel.com", "maxst.icons8.com",
+        "webcontainer.io", "webcontainer-api.io", "staticblitz.com",
+        "w-corp-staticblitz.com", "w-credentialless-staticblitz.com",
+        "stackblitz.com", "stackblitz.io", "esm.sh", "pyodide.org"
     )
 
-    /**
-     * Walks domain suffixes with O(1) HashSet probes per label level.
-     */
+    private val CNAME_TRACKER_PREFIXES = arrayOf(
+        "smetrics.", "metrics.", "telemetry.", "analytics.", "adservice.",
+        "tr.", "pixel.", "beacons.", "track.", "tracking."
+    )
+
+    fun totalRuleCount(): Int =
+        AD_DOMAINS.size + TRACKER_DOMAINS.size + BLOCKED_PATH_HINTS.size + CNAME_TRACKER_PREFIXES.size
+
     private fun matchesDomainSet(normalizedHost: String, set: HashSet<String>): Boolean {
         if (normalizedHost in set) return true
         var dot = normalizedHost.indexOf('.')
@@ -64,10 +90,14 @@ object AdBlocker {
     fun shouldBlock(host: String, path: String = "", blockAds: Boolean, blockTrackers: Boolean): Boolean {
         if ((!blockAds && !blockTrackers) || host.isEmpty()) return false
         val normalized = host.lowercase()
-        // Fast O(1)-per-label allowlist bypass for critical search/reference/media CDN hosts
         if (matchesDomainSet(normalized, SAFE_FIRST_PARTY_HOSTS)) return false
         if (blockAds && matchesDomainSet(normalized, AD_DOMAINS)) return true
         if (blockTrackers && matchesDomainSet(normalized, TRACKER_DOMAINS)) return true
+        if (blockTrackers && normalized.count { it == '.' } >= 2) {
+            for (prefix in CNAME_TRACKER_PREFIXES) {
+                if (normalized.startsWith(prefix)) return true
+            }
+        }
         if (blockAds && path.length >= 8) {
             for (hint in BLOCKED_PATH_HINTS) {
                 if (path.indexOf(hint, ignoreCase = true) != -1) return true
@@ -107,7 +137,7 @@ object AdBlocker {
         }
     }
 
-    // Precision cosmetic hiding: strictly scoped to unambiguous ad network containers
+    // AdblockerPro cosmetic selector hiding (CSS-only, zero JS global mutations)
     val COSMETIC_HIDE_JS = """
         (function(){
           try {
@@ -118,9 +148,11 @@ object AdBlocker {
               'ins.adsbygoogle',
               '[id^="google_ads_iframe"]',
               '[id^="div-gpt-ad"]',
-              'iframe[src*="doubleclick.net"], iframe[src*="googlesyndication.com"]',
-              '.taboola-widget, #taboola-below-article-thumbnails, .OUTBRAIN'
-            ].join(',') + ' { display: none !important; visibility: hidden !important; height: 0 !important; }';
+              '[data-ad-slot], [data-google-query-id]',
+              'iframe[src*="doubleclick.net"], iframe[src*="googlesyndication.com"], iframe[src*="adnxs.com"]',
+              '.taboola-widget, #taboola-below-article-thumbnails, .OUTBRAIN, [data-widget-id^="taboola"]',
+              '.sponsored-ad, .ad-banner-wrap, amp-ad'
+            ].join(',') + ' { display: none !important; visibility: hidden !important; height: 0 !important; min-height: 0 !important; }';
             (document.head || document.documentElement).appendChild(s);
           } catch(e){}
         })();

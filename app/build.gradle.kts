@@ -14,7 +14,7 @@ android {
 
   defaultConfig {
     applicationId = "com.aistudio.mobcobbrowser.fpxqzr"
-    minSdk = 24
+    minSdk = 29
     targetSdk = 37
     versionCode = 1
     versionName = "1.0"
@@ -126,6 +126,8 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   implementation(libs.coil.compose)
   implementation(libs.mozilla.geckoview)
+  // implementation(libs.androidx.webkit)
+  // implementation(libs.androidx.browser)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   // Uncomment to use Firestore:

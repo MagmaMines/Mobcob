@@ -95,6 +95,7 @@ import androidx.compose.material.icons.rounded.NorthWest
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.text.font.FontWeight
 import com.example.data.SearchEngine
 import com.example.ui.components.GlassSearchPill
@@ -145,7 +146,20 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.offset
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.PointerEventPass
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import kotlin.math.abs
+import kotlin.math.roundToInt
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -154,7 +168,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.example.data.ActiveOverlay
-import com.example.data.BrowserEngine
 import com.example.data.JsPolicy
 import com.example.data.MOBCOB_HOME_URL
 import com.example.data.MOBCOB_PYTHON_URL
@@ -191,11 +204,17 @@ import com.example.engine.ExternalAppRouter
 import com.example.engine.RiskLevel
 import com.example.engine.SecurityScanner
 import com.example.ui.theme.WarningAmber
+import com.example.ui.components.ChoicePromptDialog
+import com.example.ui.components.ColorPromptDialog
+import com.example.ui.components.DateTimePromptDialog
+import com.example.ui.components.HttpAuthPromptDialog
+import com.example.ui.components.PopupPromptDialog
 import com.example.ui.components.SplitToolDock
 import com.example.ui.components.StartPage
 import com.example.ui.components.AppleJsDialogSheet
 import com.example.ui.components.ApplePromptDialog
 import com.example.ui.components.TabSwitcherSheet
+import com.example.ui.components.UnsafeUrlPromptDialog
 import com.example.ui.components.WallpaperCropDialog
 import com.example.ui.theme.Space
 import com.example.viewmodel.BrowserViewModel
@@ -225,7 +244,7 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
     val findQuery by viewModel.findQuery.collectAsStateWithLifecycle()
     val findMatchIndex by viewModel.findMatchIndex.collectAsStateWithLifecycle()
     val findMatchTotal by viewModel.findMatchTotal.collectAsStateWithLifecycle()
-    val fullscreenView by viewModel.fullscreenView.collectAsStateWithLifecycle()
+    val isFullscreen by viewModel.isFullscreen.collectAsStateWithLifecycle()
     val pendingPrompt by viewModel.pendingPermissionPrompt.collectAsStateWithLifecycle()
     val runtimePermReq by viewModel.runtimePermissionRequest.collectAsStateWithLifecycle()
     val diagnostics by viewModel.diagnostics.collectAsStateWithLifecycle()
@@ -252,6 +271,13 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
     val isOsPowerSaveMode by viewModel.isOsPowerSaveMode.collectAsStateWithLifecycle()
     val isDefaultBrowser by viewModel.isDefaultBrowser.collectAsStateWithLifecycle()
     val memoryTelemetry by viewModel.memoryTelemetry.collectAsStateWithLifecycle()
+    val securityAudits by viewModel.securityAudits.collectAsStateWithLifecycle()
+    val pendingUnsafeUrlPrompt by viewModel.pendingUnsafeUrlPrompt.collectAsStateWithLifecycle()
+    val pendingPopupPrompt by viewModel.pendingPopupPrompt.collectAsStateWithLifecycle()
+    val pendingChoicePrompt by viewModel.pendingChoicePrompt.collectAsStateWithLifecycle()
+    val pendingDateTimePrompt by viewModel.pendingDateTimePrompt.collectAsStateWithLifecycle()
+    val pendingColorPrompt by viewModel.pendingColorPrompt.collectAsStateWithLifecycle()
+    val pendingAuthPrompt by viewModel.pendingAuthPrompt.collectAsStateWithLifecycle()
     val defaultBrowserLauncher = rememberLauncherForActivityResult(
         ActivityResultContracts.StartActivityForResult()
     ) {
@@ -453,11 +479,11 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
         }
     }
 
-    DisposableEffect(fullscreenView) {
+    DisposableEffect(isFullscreen) {
         val window = (context as? Activity)?.window
         if (window != null) {
             val controller = WindowCompat.getInsetsController(window, view)
-            if (fullscreenView != null) {
+            if (isFullscreen) {
                 controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 controller.hide(WindowInsetsCompat.Type.systemBars())
             } else {
@@ -467,9 +493,9 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
         onDispose { }
     }
 
-    BackHandler(enabled = fullscreenView != null || isOmniboxEditing || isFindActive || activeTab.canGoBack || activeTab.url != MOBCOB_HOME_URL) {
+    BackHandler(enabled = isFullscreen || isOmniboxEditing || isFindActive || activeTab.canGoBack || activeTab.url != MOBCOB_HOME_URL) {
         when {
-            fullscreenView != null -> viewModel.hideFullscreenView()
+            isFullscreen -> viewModel.hideFullscreenView()
             isOmniboxEditing -> viewModel.closeOmnibox()
             isFindActive -> viewModel.closeFindInPage()
             else -> viewModel.goBack()
@@ -596,7 +622,8 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                 onOpenMenu = { viewModel.setOverlay(ActiveOverlay.Menu) },
                                 tabCount = tabs.size,
                                 onSwipeTab = viewModel::switchAdjacentTab,
-                                onToggleMute = viewModel::toggleActivePageMute
+                                onToggleMute = viewModel::toggleActivePageMute,
+                                onHome = { viewModel.navigateToUrl(MOBCOB_HOME_URL) }
                             )
                             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                         }
@@ -650,97 +677,73 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                         val activeTabPrivateState = rememberUpdatedState(activeTab.isPrivate)
                         val activeTabDesktopState = rememberUpdatedState(activeTab.isDesktopMode)
                         val activeTabUrlState = rememberUpdatedState(activeTab.url)
-                        val activeEngineState = rememberUpdatedState(settings.browserEngine)
+                        val activeTabSandboxedState = rememberUpdatedState(activeTab.isSandboxed)
+                        val activeTabContainerState = rememberUpdatedState(activeTab.containerId)
                         val liveWebViewPane = remember {
                             movableContentOf<Modifier> { webViewMod ->
                                 val tabId = activeTabIdState.value
                                 val tabPrivate = activeTabPrivateState.value
                                 val tabDesktop = activeTabDesktopState.value
                                 val tabUrl = activeTabUrlState.value
-                                val useGecko = activeEngineState.value == BrowserEngine.GECKOVIEW.id
-                                key(tabId, useGecko) {
-                                    if (useGecko) {
-                                        AndroidView(
-                                            factory = { ctx ->
-                                                org.mozilla.geckoview.GeckoView(ctx).apply {
-                                                    layoutParams = FrameLayout.LayoutParams(
-                                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                                        ViewGroup.LayoutParams.MATCH_PARENT
-                                                    )
-                                                    viewModel.geckoPool.attachToView(
-                                                        geckoView = this,
-                                                        context = ctx,
-                                                        tabId = tabId,
-                                                        isPrivate = tabPrivate,
-                                                        isDesktop = tabDesktop,
-                                                        targetUrl = tabUrl,
-                                                        settingsProvider = { viewModel.settings.value },
-                                                        callbacks = viewModel.geckoCallbacks
-                                                    )
-                                                }
-                                            },
-                                            update = { gv ->
-                                                if (gv.layoutParams?.width != ViewGroup.LayoutParams.MATCH_PARENT ||
-                                                    gv.layoutParams?.height != ViewGroup.LayoutParams.MATCH_PARENT
-                                                ) {
-                                                    gv.layoutParams = FrameLayout.LayoutParams(
-                                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                                        ViewGroup.LayoutParams.MATCH_PARENT
-                                                    )
-                                                }
-                                                viewModel.geckoPool.attachToView(
-                                                    geckoView = gv,
-                                                    context = gv.context,
-                                                    tabId = tabId,
-                                                    isPrivate = tabPrivate,
-                                                    isDesktop = tabDesktop,
-                                                    targetUrl = tabUrl,
-                                                    settingsProvider = { viewModel.settings.value },
-                                                    callbacks = viewModel.geckoCallbacks
-                                                )
-                                            },
-                                            onRelease = { gv ->
-                                                viewModel.geckoPool.detachFromView(gv)
-                                            },
-                                            modifier = webViewMod
+                                val tabSandboxed = activeTabSandboxedState.value
+                                val tabContainerId = activeTabContainerState.value
+                                key(tabId, tabSandboxed, tabContainerId) {
+                                    val entry = remember(tabId, tabPrivate, tabSandboxed, tabContainerId) {
+                                        viewModel.webViewPool.getOrCreate(
+                                            context = context,
+                                            tabId = tabId,
+                                            isPrivate = tabPrivate,
+                                            isDesktop = tabDesktop,
+                                            isSandboxed = tabSandboxed,
+                                            containerId = tabContainerId,
+                                            settingsProvider = { viewModel.settings.value },
+                                            callbacks = viewModel.webCallbacks
                                         )
-                                    } else {
-                                        AndroidView(
-                                            factory = { ctx ->
-                                                val wv = viewModel.webViewPool.getOrCreate(
-                                                    context = ctx,
-                                                    tabId = tabId,
-                                                    isPrivate = tabPrivate,
-                                                    isDesktop = tabDesktop,
-                                                    settingsProvider = { viewModel.settings.value },
-                                                    callbacks = viewModel.webCallbacks
-                                                )
-                                                (wv.parent as? ViewGroup)?.removeView(wv)
-                                                wv.layoutParams = FrameLayout.LayoutParams(
+                                    }
+                                    AndroidView(
+                                        factory = { ctx ->
+                                            org.mozilla.geckoview.GeckoView(ctx).apply {
+                                                layoutParams = FrameLayout.LayoutParams(
                                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                                     ViewGroup.LayoutParams.MATCH_PARENT
                                                 )
-                                                if (wv.url.isNullOrBlank() && tabUrl != MOBCOB_HOME_URL) {
-                                                    wv.loadUrl(tabUrl)
+                                                setSession(entry.session)
+                                                entry.attachedViewRef = java.lang.ref.WeakReference(this)
+                                                if (entry.currentUrl.isBlank() && tabUrl != MOBCOB_HOME_URL && tabUrl != MOBCOB_PYTHON_URL) {
+                                                    com.example.engine.GeckoSessionFactory.setTabPageUrl(tabId, tabUrl)
+                                                    entry.session.loadUri(tabUrl)
                                                 }
-                                                wv
-                                            },
-                                            update = { wv ->
-                                                if (wv.layoutParams?.width != ViewGroup.LayoutParams.MATCH_PARENT ||
-                                                    wv.layoutParams?.height != ViewGroup.LayoutParams.MATCH_PARENT
-                                                ) {
-                                                    wv.layoutParams = FrameLayout.LayoutParams(
-                                                        ViewGroup.LayoutParams.MATCH_PARENT,
-                                                        ViewGroup.LayoutParams.MATCH_PARENT
-                                                    )
-                                                }
-                                                if (wv.url.isNullOrBlank() && tabUrl != MOBCOB_HOME_URL) {
-                                                    wv.loadUrl(tabUrl)
-                                                }
-                                            },
-                                            modifier = webViewMod
-                                        )
-                                    }
+                                            }
+                                        },
+                                        update = { geckoView ->
+                                            if (geckoView.layoutParams?.width != ViewGroup.LayoutParams.MATCH_PARENT ||
+                                                geckoView.layoutParams?.height != ViewGroup.LayoutParams.MATCH_PARENT
+                                            ) {
+                                                geckoView.layoutParams = FrameLayout.LayoutParams(
+                                                    ViewGroup.LayoutParams.MATCH_PARENT,
+                                                    ViewGroup.LayoutParams.MATCH_PARENT
+                                                )
+                                            }
+                                            if (geckoView.session !== entry.session) {
+                                                runCatching { geckoView.releaseSession() }
+                                                geckoView.setSession(entry.session)
+                                            }
+                                            entry.attachedViewRef = java.lang.ref.WeakReference(geckoView)
+                                            if (entry.currentUrl.isBlank() && tabUrl != MOBCOB_HOME_URL && tabUrl != MOBCOB_PYTHON_URL) {
+                                                com.example.engine.GeckoSessionFactory.setTabPageUrl(tabId, tabUrl)
+                                                entry.session.loadUri(tabUrl)
+                                            }
+                                        },
+                                        onRelease = { geckoView ->
+                                            if (geckoView.session === entry.session) {
+                                                runCatching { geckoView.releaseSession() }
+                                            }
+                                            if (entry.attachedViewRef?.get() === geckoView) {
+                                                entry.attachedViewRef = null
+                                            }
+                                        },
+                                        modifier = webViewMod
+                                    )
                                 }
                             }
                         }
@@ -800,40 +803,120 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                             startBookmarksWithAdd = true
                                             viewModel.setOverlay(ActiveOverlay.Bookmarks)
                                         },
-                                        isBatterySaverActive = isBatterySaverActive
-                                    )
-                                }
+                                          isBatterySaverActive = isBatterySaverActive,
+                                          onSelectSearchEngine = { engine ->
+                                              viewModel.updateSettings { it.copy(searchEngine = engine.id) }
+                                          }
+                                      )
+                                  }
 
-                                1 -> {
-                                    PythonLabScreen(
-                                        code = pythonCode,
-                                        onCodeChange = viewModel::updatePythonCode,
-                                        onDismiss = { viewModel.navigateToUrl(MOBCOB_HOME_URL) },
-                                        embeddedInTab = true
-                                    )
-                                }
+                                  1 -> {
+                                      PythonLabScreen(
+                                          code = pythonCode,
+                                          onCodeChange = viewModel::updatePythonCode,
+                                          onDismiss = { viewModel.navigateToUrl(MOBCOB_HOME_URL) },
+                                          embeddedInTab = true
+                                      )
+                                  }
 
-                                else -> {
-                                    Box(modifier = Modifier.fillMaxSize()) {
-                                        liveWebViewPane(Modifier.fillMaxSize())
-                                        androidx.compose.animation.AnimatedVisibility(
-                                            visible = activeTab.errorState.kind != PageErrorKind.NONE,
-                                            enter = fadeIn(tween(180)),
-                                            exit = fadeOut(tween(160))
-                                        ) {
-                                            AnimatedErrorPage(
-                                                error = activeTab.errorState,
-                                                onRetry = viewModel::reloadOrStop,
-                                                onGoHome = { viewModel.navigateToUrl(MOBCOB_HOME_URL) },
-                                                onOpenOffline = { viewModel.setOverlay(ActiveOverlay.DownloadsOffline) },
-                                                onUpgradeHttps = { upgraded -> viewModel.navigateToUrl(upgraded) },
-                                                onAllowHttpOnce = { viewModel.allowHttpOnceAndLoad(it) }
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                                  else -> {
+                                      val haptic = LocalHapticFeedback.current
+                                      val pullThresholdPx = with(density) { 52.dp.toPx() }
+                                      val maxPullPx = with(density) { 96.dp.toPx() }
+                                      var pullDragPx by remember(activeTab.id) { mutableFloatStateOf(0f) }
+                                      val canPullReload = activeTab.isAtTop &&
+                                          (!activeTab.isLoading || activeTab.progress >= 60) &&
+                                          activeTab.errorState.kind == PageErrorKind.NONE &&
+                                          !UrlHelper.isInternalUrl(activeTab.url)
+                                      Box(
+                                          modifier = Modifier
+                                              .fillMaxSize()
+                                              .pointerInput(activeTab.id, canPullReload) {
+                                                  if (!canPullReload) {
+                                                      pullDragPx = 0f
+                                                      return@pointerInput
+                                                  }
+                                                  awaitEachGesture {
+                                                      val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
+                                                      val startX = down.position.x
+                                                      val startY = down.position.y
+                                                      var engaged = false
+                                                      var cancelled = false
+                                                      while (!cancelled) {
+                                                          val event = awaitPointerEvent(pass = PointerEventPass.Initial)
+                                                          val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull()
+                                                          if (change == null || !change.pressed) break
+                                                          val totalDx = change.position.x - startX
+                                                          val totalDy = change.position.y - startY
+                                                          if (!engaged) {
+                                                              if (abs(totalDx) > 28f && abs(totalDx) >= abs(totalDy)) {
+                                                                  cancelled = true
+                                                              } else if (totalDy < -16f) {
+                                                                  cancelled = true
+                                                              } else if (totalDy > 22f && totalDy > abs(totalDx) * 1.25f) {
+                                                                  engaged = true
+                                                              }
+                                                          }
+                                                          if (engaged) {
+                                                              pullDragPx = (totalDy * 0.7f).coerceIn(0f, maxPullPx)
+                                                          }
+                                                      }
+                                                      if (engaged && pullDragPx >= pullThresholdPx) {
+                                                          haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                          viewModel.refreshActiveFromPull()
+                                                      }
+                                                      pullDragPx = 0f
+                                                  }
+                                              }
+                                      ) {
+                                          liveWebViewPane(Modifier.fillMaxSize())
+                                          if (pullDragPx > 12f) {
+                                              val ready = pullDragPx >= pullThresholdPx
+                                              Surface(
+                                                  shape = RoundedCornerShape(99.dp),
+                                                  color = if (ready) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surface,
+                                                  shadowElevation = 6.dp,
+                                                  modifier = Modifier
+                                                      .align(Alignment.TopCenter)
+                                                      .offset { IntOffset(0, (pullDragPx * 0.65f).roundToInt()) }
+                                              ) {
+                                                  Row(
+                                                      modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                                      verticalAlignment = Alignment.CenterVertically,
+                                                      horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                  ) {
+                                                      CircularProgressIndicator(
+                                                          progress = { (pullDragPx / pullThresholdPx).coerceIn(0.15f, 1f) },
+                                                          color = if (ready) Color.White else MaterialTheme.colorScheme.primary,
+                                                          strokeWidth = 2.2.dp,
+                                                          modifier = Modifier.size(16.dp)
+                                                      )
+                                                      Text(
+                                                          text = if (ready) "Release to reload" else "Pull to reload",
+                                                          style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                                          color = if (ready) Color.White else MaterialTheme.colorScheme.onSurface
+                                                      )
+                                                  }
+                                              }
+                                          }
+                                          androidx.compose.animation.AnimatedVisibility(
+                                              visible = activeTab.errorState.kind != PageErrorKind.NONE,
+                                              enter = fadeIn(tween(180)),
+                                              exit = fadeOut(tween(160))
+                                          ) {
+                                              AnimatedErrorPage(
+                                                  error = activeTab.errorState,
+                                                  onRetry = viewModel::reloadOrStop,
+                                                  onGoHome = { viewModel.navigateToUrl(MOBCOB_HOME_URL) },
+                                                  onOpenOffline = { viewModel.setOverlay(ActiveOverlay.DownloadsOffline) },
+                                                  onUpgradeHttps = { upgraded -> viewModel.navigateToUrl(upgraded) },
+                                                  onAllowHttpOnce = { viewModel.allowHttpOnceAndLoad(it) }
+                                              )
+                                          }
+                                      }
+                                  }
+                              }
+                          }
 
                         // Optional safety banner for suspicious HTTP links / phishing heuristics (off by default)
                         val urlAssessment = remember(activeTab.url, activeTab.blockedCount) {
@@ -855,6 +938,52 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                             horizontalAlignment = Alignment.CenterHorizontally,
                             verticalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
+                            AnimatedVisibility(
+                                visible = activeTab.isSandboxed && !UrlHelper.isInternalUrl(activeTab.url),
+                                enter = slideInVertically { -it } + fadeIn(),
+                                exit = slideOutVertically { -it } + fadeOut()
+                            ) {
+                                Surface(
+                                    shape = RoundedCornerShape(99.dp),
+                                    color = Color(0xFFB45309),
+                                    shadowElevation = 6.dp,
+                                    modifier = Modifier
+                                        .clickable { viewModel.setOverlay(ActiveOverlay.SiteInfo) }
+                                        .testTag("active_sandbox_banner")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(start = 12.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Icon(Icons.Rounded.Shield, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+                                        Text(
+                                            text = if (activeTab.sandboxActions.size > 1) {
+                                                "Sandboxed · ${activeTab.sandboxActions.size} trapped"
+                                            } else {
+                                                "Isolated Sandbox"
+                                            },
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = Color.White
+                                        )
+                                        Surface(
+                                            shape = RoundedCornerShape(99.dp),
+                                            color = Color.White.copy(alpha = 0.22f),
+                                            modifier = Modifier
+                                                .clip(RoundedCornerShape(99.dp))
+                                                .clickable { viewModel.leaveSandboxOnActiveTab() }
+                                        ) {
+                                            Text(
+                                                text = "Watch Normally",
+                                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                color = Color.White,
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+
                             AnimatedVisibility(
                                 visible = showRiskAlert,
                                 enter = slideInVertically { -it } + fadeIn(),
@@ -1046,8 +1175,7 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                         isRunning = isRunningDiagnostics,
                                         onRefresh = viewModel::runWebApiDiagnostics,
                                         onDismiss = viewModel::closeOverlay,
-                                        report = diagnosticsReport,
-                                        isGeckoEngine = settings.browserEngine == BrowserEngine.GECKOVIEW.id
+                                        report = diagnosticsReport
                                     )
                                     ActiveOverlay.Docs -> DocsSheet(
                                         activeWorkers = viewModel.activeWorkerCount(),
@@ -1065,7 +1193,6 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                         activeWorkers = viewModel.activeWorkerCount(),
                                         sitePermissions = sitePermissions,
                                         onUpdateSettings = viewModel::updateSettings,
-                                        onSwitchEngine = viewModel::switchEngine,
                                         onPickWallpaperImage = {
                                             wallpaperImagePicker.launch(
                                                 PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
@@ -1099,7 +1226,12 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                         isOsPowerSaveMode = isOsPowerSaveMode,
                                         isBatterySaverActive = isBatterySaverActive,
                                         memoryTelemetry = memoryTelemetry,
-                                        onUpdateGradient = viewModel::updateWallpaperGradient
+                                        onUpdateGradient = viewModel::updateWallpaperGradient,
+                                        securityAudits = securityAudits,
+                                        onOpenAuditInSandbox = viewModel::openAuditUrlInSandbox,
+                                        onOpenAuditNormally = viewModel::openAuditUrlNormally,
+                                        onDeleteAudit = viewModel::deleteSecurityAudit,
+                                        onClearAllAudits = viewModel::clearAllSecurityAudits
                                     )
                                     ActiveOverlay.Passwords -> PasswordsSheet(
                                         passwords = passwords,
@@ -1188,7 +1320,8 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                 onOpenMenu = { viewModel.setOverlay(ActiveOverlay.Menu) },
                                 tabCount = tabs.size,
                                 onSwipeTab = viewModel::switchAdjacentTab,
-                                onToggleMute = viewModel::toggleActivePageMute
+                                onToggleMute = viewModel::toggleActivePageMute,
+                                onHome = { viewModel.navigateToUrl(MOBCOB_HOME_URL) }
                             )
                             BrowserBottomNavBar(
                                 tab = activeTab,
@@ -1316,28 +1449,32 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                 onScrollBottom = { viewModel.scrollPage(toBottom = true) }
             )
 
-            ActiveOverlay.SiteInfo -> SiteInfoSheet(
-                tab = activeTab,
-                certInfo = viewModel.getActiveCertificateInfo(),
-                effectiveJsEnabled = viewModel.effectiveJsForTab(activeTab),
-                effectiveCookiesEnabled = activeTab.siteCookiesAllowed ?: settings.acceptCookies,
-                effectiveAdBlockEnabled = activeTab.siteAdBlockEnabled ?: settings.adBlockerEnabled,
-                onToggleSiteJs = viewModel::toggleTabSiteJs,
-                onToggleSiteCookies = viewModel::toggleTabSiteCookies,
-                onToggleSiteAdBlock = viewModel::toggleTabSiteAdBlock,
-                onToggleDesktop = viewModel::toggleDesktopMode,
-                onClearSiteData = viewModel::clearActiveSiteData,
-                onCopyUrl = { copyText(activeTab.url, "Address copied") },
-                onShare = { shareText(activeTab.url) },
-                onSaveOffline = viewModel::saveCurrentPageOffline,
-                onDismiss = viewModel::closeOverlay,
-                onToggleMute = viewModel::toggleActivePageMute,
-                onOpenInExternalBrowser = {
-                    if (!ExternalAppRouter.openInExternalBrowser(context, activeTab.url)) {
-                        viewModel.emitSnackbar("No other browser installed to open this page")
-                    }
-                }
-            )
+            ActiveOverlay.SiteInfo -> {
+                SiteInfoSheet(
+                    tab = activeTab,
+                    certInfo = viewModel.getActiveCertificateInfo(),
+                    effectiveJsEnabled = viewModel.effectiveJsForTab(activeTab),
+                    effectiveCookiesEnabled = activeTab.siteCookiesAllowed ?: settings.acceptCookies,
+                    effectiveAdBlockEnabled = activeTab.siteAdBlockEnabled ?: settings.adBlockerEnabled,
+                    onToggleSiteJs = viewModel::toggleTabSiteJs,
+                    onToggleSiteCookies = viewModel::toggleTabSiteCookies,
+                    onToggleSiteAdBlock = viewModel::toggleTabSiteAdBlock,
+                    onToggleDesktop = viewModel::toggleDesktopMode,
+                    onClearSiteData = viewModel::clearActiveSiteData,
+                    onCopyUrl = { copyText(activeTab.url, "Address copied") },
+                    onShare = { shareText(activeTab.url) },
+                    onSaveOffline = viewModel::saveCurrentPageOffline,
+                    onDismiss = viewModel::closeOverlay,
+                    onToggleMute = viewModel::toggleActivePageMute,
+                    onOpenInExternalBrowser = {
+                        if (!ExternalAppRouter.openInExternalBrowser(context, activeTab.url)) {
+                            viewModel.emitSnackbar("No other browser installed to open this page")
+                        }
+                    },
+                    onLeaveSandbox = viewModel::leaveSandboxOnActiveTab,
+                    onSelectContainer = viewModel::setActiveTabContainer
+                )
+            }
 
             ActiveOverlay.About -> AboutMobcobDialog(onDismiss = viewModel::closeOverlay)
             else -> Unit
@@ -1366,28 +1503,7 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
             )
         }
 
-        // Native HTML5 fullscreen video container (system video player controls only)
-        fullscreenView?.let { fsView ->
-            BackHandler(onBack = viewModel::hideFullscreenView)
-            AndroidView(
-                factory = { ctx ->
-                    FrameLayout(ctx).apply {
-                        setBackgroundColor(android.graphics.Color.BLACK)
-                        (fsView.parent as? ViewGroup)?.removeView(fsView)
-                        addView(
-                            fsView,
-                            FrameLayout.LayoutParams(
-                                ViewGroup.LayoutParams.MATCH_PARENT,
-                                ViewGroup.LayoutParams.MATCH_PARENT
-                            )
-                        )
-                    }
-                },
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-            )
-        }
+        // GeckoView renders HTML5 fullscreen video natively inside its view; back button exits fullscreen.
 
         // Frosted web JS dialogs
         jsDialog?.let { dlg ->
@@ -1452,17 +1568,17 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
             }
         }
 
-        // Per-site WebRTC / Geolocation Apple-style permission modal
+        // Per-site WebRTC / Geolocation Apple-style permission modal (with behavioral anomaly warning)
         pendingPrompt?.let { prompt ->
-            var rememberChoice by remember { mutableStateOf(true) }
+            var rememberChoice by remember(prompt) { mutableStateOf(!prompt.isSuspicious) }
             ApplePromptDialog(
-                icon = Icons.Outlined.Lock,
-                accent = MaterialTheme.colorScheme.primary,
-                title = "Permission Request",
+                icon = if (prompt.isSuspicious) Icons.Outlined.WarningAmber else Icons.Outlined.Lock,
+                accent = if (prompt.isSuspicious) WarningAmber else MaterialTheme.colorScheme.primary,
+                title = if (prompt.isSuspicious) "Unusual Permission Probe" else "Permission Request",
                 badgeText = prompt.host,
                 confirmLabel = stringResource(R.string.permission_allow),
                 dismissLabel = stringResource(R.string.permission_deny),
-                confirmIsPrimary = true,
+                confirmIsPrimary = !prompt.isSuspicious,
                 onConfirm = { prompt.onDecision(true, rememberChoice) },
                 onDismiss = { prompt.onDecision(false, rememberChoice) }
             ) {
@@ -1475,6 +1591,38 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    if (prompt.isSuspicious && prompt.warningReason.isNotBlank()) {
+                        Surface(
+                            shape = RoundedCornerShape(12.dp),
+                            color = WarningAmber.copy(alpha = 0.14f),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(0.75.dp, WarningAmber.copy(alpha = 0.4f), RoundedCornerShape(12.dp))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(10.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Text(
+                                    text = prompt.warningReason,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                prompt.onSandboxInstead?.let { onSandbox ->
+                                    TextButton(
+                                        onClick = onSandbox,
+                                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp)
+                                    ) {
+                                        Text(
+                                            text = "Open Tab in Sandbox Instead",
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                            color = WarningAmber
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -1497,6 +1645,33 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                     }
                 }
             }
+        }
+
+        pendingUnsafeUrlPrompt?.let { unsafePrompt ->
+            UnsafeUrlPromptDialog(
+                prompt = unsafePrompt,
+                onDecision = unsafePrompt.onDecision
+            )
+        }
+
+        pendingPopupPrompt?.let { popupPrompt ->
+            PopupPromptDialog(prompt = popupPrompt)
+        }
+
+        pendingChoicePrompt?.let { choicePrompt ->
+            ChoicePromptDialog(prompt = choicePrompt)
+        }
+
+        pendingDateTimePrompt?.let { dateTimePrompt ->
+            DateTimePromptDialog(prompt = dateTimePrompt)
+        }
+
+        pendingColorPrompt?.let { colorPrompt ->
+            ColorPromptDialog(prompt = colorPrompt)
+        }
+
+        pendingAuthPrompt?.let { authPrompt ->
+            HttpAuthPromptDialog(prompt = authPrompt)
         }
 
         // Cinematic Private Browsing shatter-and-shield transition

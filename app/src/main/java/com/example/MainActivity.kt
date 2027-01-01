@@ -10,11 +10,13 @@ import android.os.PowerManager
 import android.view.ActionMode
 import android.view.Menu
 import android.view.MenuItem
+import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.engine.UrlHelper
@@ -30,14 +32,21 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        com.example.engine.WebPlatformBridge.ensureServiceWorkerClient { browserViewModel.settings.value }
-        if (browserViewModel.isGeckoEngine()) {
-            browserViewModel.geckoPool.warmup(applicationContext, browserViewModel.settings.value)
-        }
+        browserViewModel.webViewPool.warmup(applicationContext) { browserViewModel.settings.value }
         handleIncomingIntent(intent)
 
         setContent {
             val settings by browserViewModel.settings.collectAsStateWithLifecycle()
+            val tabs by browserViewModel.tabs.collectAsStateWithLifecycle()
+            val activeTabId by browserViewModel.activeTabId.collectAsStateWithLifecycle()
+            val isPrivateVisible = tabs.firstOrNull { it.id == activeTabId }?.isPrivate == true
+            LaunchedEffect(isPrivateVisible, settings.blockPrivateScreenshots) {
+                if (isPrivateVisible && settings.blockPrivateScreenshots) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SECURE)
+                }
+            }
             MobcobBrowserTheme(
                 paletteId = settings.themePalette,
                 themeMode = settings.themeMode,
@@ -90,22 +99,21 @@ class MainActivity : ComponentActivity() {
             Intent.ACTION_WEB_SEARCH -> {
                 val query = intent.getStringExtra(SearchManager.QUERY)?.trim()
                 if (!query.isNullOrBlank()) {
-                    val cfg = browserViewModel.settings.value
-                    val resolved = UrlHelper.resolveUserInput(
-                        rawInput = query,
-                        searchEngineId = cfg.searchEngine,
-                        customSearchTemplate = cfg.customSearchTemplate,
-                        httpsOnly = cfg.httpsOnlyMode
-                    )
-                    browserViewModel.createNewTab(url = resolved, switchTo = true)
+                    browserViewModel.searchWebFor(query, inNewTab = true)
+                }
+            }
+            Intent.ACTION_PROCESS_TEXT -> {
+                val selected = intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.trim()
+                if (!selected.isNullOrBlank()) {
+                    browserViewModel.searchWebFor(selected, inNewTab = true)
                 }
             }
         }
     }
 
     /**
-     * Adds "Read Aloud" cleanly to the native Android text-selection floating toolbar
-     * alongside Copy, Share, Select All, and Web Search when on a webpage.
+     * Adds "Search Web" (using active browser search engine) and "Read Aloud" cleanly
+     * to the native Android text-selection floating toolbar alongside Copy, Share, and Select All.
      */
     override fun onActionModeStarted(mode: ActionMode?) {
         super.onActionModeStarted(mode)
@@ -113,6 +121,15 @@ class MainActivity : ComponentActivity() {
         val tab = browserViewModel.activeTab()
         if (UrlHelper.isInternalUrl(tab.url)) return
         val menu = mode.menu ?: return
+        if (menu.findItem(SEARCH_WEB_MENU_ID) == null) {
+            val searchItem = menu.add(Menu.NONE, SEARCH_WEB_MENU_ID, 99, "Search Web")
+            searchItem.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
+            searchItem.setOnMenuItemClickListener {
+                browserViewModel.searchSelectedTextFromActiveWebView()
+                mode.finish()
+                true
+            }
+        }
         if (menu.findItem(READ_ALOUD_MENU_ID) == null) {
             val item = menu.add(Menu.NONE, READ_ALOUD_MENU_ID, 100, "Read Aloud")
             item.setShowAsAction(MenuItem.SHOW_AS_ACTION_IF_ROOM)
@@ -134,7 +151,6 @@ class MainActivity : ComponentActivity() {
         runCatching { unregisterReceiver(powerSaveReceiver) }
         browserViewModel.captureActiveTabThumbnailAsync()
         browserViewModel.webViewPool.pauseAll(keepMediaAlive = false)
-        browserViewModel.geckoPool.pauseAll()
     }
 
     override fun onResume() {
@@ -147,9 +163,6 @@ class MainActivity : ComponentActivity() {
         browserViewModel.refreshDefaultBrowserState()
         browserViewModel.pruneExpiredTabs()
         browserViewModel.webViewPool.resumeActive(browserViewModel.activeTabId.value)
-        if (browserViewModel.isGeckoEngine()) {
-            browserViewModel.geckoPool.resumeActive(browserViewModel.activeTabId.value)
-        }
     }
 
     override fun onDestroy() {
@@ -161,6 +174,7 @@ class MainActivity : ComponentActivity() {
     }
 
     private companion object {
+        private const val SEARCH_WEB_MENU_ID = 0x51A0C
         private const val READ_ALOUD_MENU_ID = 0x51A0D
     }
 }

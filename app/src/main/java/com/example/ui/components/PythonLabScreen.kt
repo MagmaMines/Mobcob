@@ -1,11 +1,9 @@
 package com.example.ui.components
 
-import android.annotation.SuppressLint
-import android.webkit.JavascriptInterface
-import android.webkit.WebChromeClient
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.os.Handler
+import android.os.Looper
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -55,12 +53,17 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import com.example.R
+import com.example.engine.GeckoEngineInfo
 import com.example.engine.PythonRuntimeHtml
 import com.example.ui.theme.MonoFontFamily
 import com.example.ui.theme.Space
+import org.json.JSONObject
+import org.mozilla.geckoview.GeckoSession
+import org.mozilla.geckoview.GeckoSessionSettings
+import org.mozilla.geckoview.GeckoView
+import org.mozilla.geckoview.WebExtension
 import java.net.URLEncoder
 
-@SuppressLint("SetJavaScriptEnabled")
 @Composable
 fun PythonLabScreen(
     code: String,
@@ -79,56 +82,86 @@ fun PythonLabScreen(
     var runtimeStatus by remember { mutableStateOf("CPython WebAssembly ready") }
     var isRunning by remember { mutableStateOf(false) }
 
-    val pyWebView = remember(isDark) {
-        WebView(context).apply {
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            @Suppress("DEPRECATION")
-            settings.databaseEnabled = true
-            settings.cacheMode = WebSettings.LOAD_CACHE_ELSE_NETWORK
-            settings.allowFileAccess = false
-            settings.mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
-            webViewClient = WebViewClient()
-            webChromeClient = WebChromeClient()
-            addJavascriptInterface(
-                object {
-                    @JavascriptInterface
-                    fun onEvent(type: String, payload: String) {
-                        post {
-                            when (type) {
-                                "status" -> runtimeStatus = payload
-                                "done", "error" -> isRunning = false
+    val mainHandler = remember { Handler(Looper.getMainLooper()) }
+    var bridgePort by remember { mutableStateOf<WebExtension.Port?>(null) }
+
+    val pySession = remember(isDark) {
+        val rt = GeckoEngineInfo.ensureRuntime(context)
+        val html = PythonRuntimeHtml.buildHostHtml(isDark)
+        val s = GeckoSession(
+            GeckoSessionSettings.Builder()
+                .allowJavascript(true)
+                .useTrackingProtection(false)
+                .build()
+        )
+        GeckoEngineInfo.onBridgeExtensionReady { ext ->
+            mainHandler.post {
+                runCatching {
+                    s.webExtensionController.setMessageDelegate(
+                        ext,
+                        object : WebExtension.MessageDelegate {
+                            override fun onConnect(port: WebExtension.Port) {
+                                bridgePort = port
+                                port.setDelegate(object : WebExtension.PortDelegate {
+                                    override fun onPortMessage(message: Any, p: WebExtension.Port) {
+                                        val obj = message as? JSONObject ?: return
+                                        if (obj.optString("type") == "pyEvent") {
+                                            val evType = obj.optString("eventType")
+                                            val payload = obj.optString("payload")
+                                            mainHandler.post {
+                                                when (evType) {
+                                                    "status" -> runtimeStatus = payload
+                                                    "done", "error" -> isRunning = false
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    override fun onDisconnect(p: WebExtension.Port) {
+                                        if (bridgePort === p) bridgePort = null
+                                    }
+                                })
                             }
-                        }
-                    }
-                },
-                "MobcobPyBridge"
-            )
-            loadDataWithBaseURL(
-                "https://mobcob-python.local/",
-                PythonRuntimeHtml.buildHostHtml(isDark),
-                "text/html",
-                "utf-8",
-                null
-            )
+                        },
+                        GeckoEngineInfo.MESSAGE_APP_NAME
+                    )
+                }
+            }
+        }
+        s.open(rt)
+        s.load(GeckoSession.Loader().data(html.toByteArray(Charsets.UTF_8), "text/html"))
+        s
+    }
+
+    DisposableEffect(pySession) {
+        onDispose {
+            bridgePort = null
+            runCatching { pySession.stop() }
+            runCatching { pySession.close() }
         }
     }
 
-    DisposableEffect(pyWebView) {
-        onDispose {
-            pyWebView.stopLoading()
-            pyWebView.destroy()
+    fun evalInPython(js: String) {
+        val port = bridgePort ?: return
+        runCatching {
+            port.postMessage(
+                JSONObject().apply {
+                    put("type", "eval")
+                    put("id", (System.nanoTime() and 0x7FFFFFFF).toInt())
+                    put("code", js)
+                }
+            )
         }
     }
 
     fun executeCode(script: String) {
         isRunning = true
         val encoded = URLEncoder.encode(script, "UTF-8").replace("+", "%20")
-        pyWebView.evaluateJavascript("window.mobcobRunPython('$encoded')", null)
+        evalInPython("window.mobcobRunPython && window.mobcobRunPython('$encoded')")
     }
 
     fun installPackage(pkg: String) {
-        pyWebView.evaluateJavascript("window.mobcobInstallPkg('$pkg')", null)
+        evalInPython("window.mobcobInstallPkg && window.mobcobInstallPkg('$pkg')")
     }
 
     Surface(
@@ -185,13 +218,8 @@ fun PythonLabScreen(
                 }
                 IconButton(
                     onClick = {
-                        pyWebView.loadDataWithBaseURL(
-                            "https://mobcob-python.local/",
-                            PythonRuntimeHtml.buildHostHtml(isDark),
-                            "text/html",
-                            "utf-8",
-                            null
-                        )
+                        val html = PythonRuntimeHtml.buildHostHtml(isDark)
+                        pySession.load(GeckoSession.Loader().data(html.toByteArray(Charsets.UTF_8), "text/html"))
                     }
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = "Reset Python runtime")
@@ -294,7 +322,26 @@ fun PythonLabScreen(
 
             // Live WASM Output Console
             AndroidView(
-                factory = { pyWebView },
+                factory = { ctx ->
+                    GeckoView(ctx).apply {
+                        layoutParams = FrameLayout.LayoutParams(
+                            ViewGroup.LayoutParams.MATCH_PARENT,
+                            ViewGroup.LayoutParams.MATCH_PARENT
+                        )
+                        setSession(pySession)
+                    }
+                },
+                update = { gv ->
+                    if (gv.session !== pySession) {
+                        runCatching { gv.releaseSession() }
+                        gv.setSession(pySession)
+                    }
+                },
+                onRelease = { gv ->
+                    if (gv.session === pySession) {
+                        runCatching { gv.releaseSession() }
+                    }
+                },
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(0.95f)

@@ -13,29 +13,31 @@ data class SecurityAssessment(
 )
 
 /**
- * On-device heuristic safety scanner for URLs, trackers, and downloads.
- * Honest local pattern analysis (does not claim cloud antivirus signatures).
+ * On-device heuristic malware, phishing, tracker, and download scanner.
+ * Evaluates transport safety, look-alike domains, obfuscated links, data URLs,
+ * and dangerous executables locally without sending browsing history to third-party servers.
  */
 object SecurityScanner {
 
     private val DANGEROUS_EXTENSIONS = setOf(
         "apk", "aab", "exe", "msi", "bat", "cmd", "scr", "ps1", "vbs",
-        "js", "jse", "jar", "sh", "dex", "so", "dmg", "pkg", "iso", "com", "pif"
+        "js", "jse", "jar", "sh", "dex", "so", "dmg", "pkg", "iso", "com", "pif", "elf"
     )
     private val ARCHIVE_EXTENSIONS = setOf("zip", "rar", "7z", "tar", "gz", "tgz")
-    private val RISKY_TLDS = setOf(
-        ".zip", ".mov", ".tk", ".ml", ".ga", ".cf", ".gq",
-        ".top", ".click", ".work", ".loan", ".rest", ".cfd", ".buzz"
+    private val KNOWN_SHORTENERS = setOf(
+        "bit.ly", "tinyurl.com", "t.co", "rb.gy", "is.gd", "cutt.ly", "shorturl.at", "ow.ly"
     )
     private val PHISHING_KEYWORDS = listOf(
         "login", "signin", "verify", "secure-account", "update-account",
         "password", "wallet", "banking", "paypal", "appleid", "google-verify",
-        "microsoft-login", "netflix-bill", "amazon-verify", "free-gift", "claim-prize"
+        "microsoft-login", "netflix-bill", "amazon-verify", "free-gift", "claim-prize",
+        "metamask", "seed-phrase", "crypto-airdrop", "urgent-suspend"
     )
     private val TRUSTED_BRAND_DOMAINS = setOf(
         "google.com", "youtube.com", "apple.com", "microsoft.com",
         "github.com", "paypal.com", "amazon.com", "netflix.com",
-        "wikipedia.org", "mozilla.org", "duckduckgo.com", "brave.com"
+        "wikipedia.org", "mozilla.org", "duckduckgo.com", "brave.com",
+        "translate.google.com", "startpage.com", "bing.com"
     )
     private val TRACKING_PARAMS = setOf(
         "fbclid", "gclid", "dclid", "msclkid", "ttclid", "yclid",
@@ -43,6 +45,87 @@ object SecurityScanner {
     )
     private val DECOY_EXTENSIONS = hashSetOf("pdf", "jpg", "jpeg", "png", "mp4", "mp3", "doc", "docx", "txt", "zip")
     private val IP_REGEX = Regex("^(\\d{1,3}\\.){3}\\d{1,3}$")
+
+    data class PermissionProbeVerdict(
+        val isSuspicious: Boolean,
+        val level: RiskLevel,
+        val reason: String = ""
+    )
+
+    private data class PermissionProbeRecord(
+        val types: MutableSet<String> = mutableSetOf(),
+        var lastSeenMs: Long = 0L
+    )
+
+    private val recentPermissionProbes = java.util.concurrent.ConcurrentHashMap<String, PermissionProbeRecord>()
+
+    fun clearPermissionProbeHistory() {
+        recentPermissionProbes.clear()
+    }
+
+    /**
+     * Evaluates runtime hardware/sensor/location permission requests based on **behavior**
+     * rather than domain name or TLD:
+     * - Cross-origin / third-party frame mismatch probing sensitive hardware
+     * - Insecure HTTP page requesting camera, mic, or location
+     * - Rapid multi-permission burst from the same origin within 30 seconds
+     */
+    fun assessPermissionProbe(
+        requestingOriginUrl: String,
+        topLevelPageUrl: String,
+        permissionType: String,
+        nowMs: Long = System.currentTimeMillis()
+    ): PermissionProbeVerdict {
+        val reqUri = runCatching { Uri.parse(requestingOriginUrl) }.getOrNull()
+        val pageUri = runCatching { Uri.parse(topLevelPageUrl) }.getOrNull()
+        val reqHost = reqUri?.host?.lowercase(Locale.US)?.removePrefix("www.").orEmpty()
+        val pageHost = pageUri?.host?.lowercase(Locale.US)?.removePrefix("www.").orEmpty()
+        val reqScheme = reqUri?.scheme?.lowercase(Locale.US).orEmpty()
+
+        if (reqScheme == "http" && !UrlHelper.isLocalhostUrl(requestingOriginUrl)) {
+            return PermissionProbeVerdict(
+                isSuspicious = true,
+                level = RiskLevel.DANGER,
+                reason = "Unencrypted HTTP page requested $permissionType access"
+            )
+        }
+
+        if (pageHost.isNotBlank() && reqHost.isNotBlank() && !isSameRegistrableSite(reqHost, pageHost)) {
+            return PermissionProbeVerdict(
+                isSuspicious = true,
+                level = RiskLevel.CAUTION,
+                reason = "Third-party embedded frame ($reqHost) requested $permissionType on $pageHost"
+            )
+        }
+
+        val trackHost = reqHost.ifBlank { pageHost }
+        if (trackHost.isNotBlank()) {
+            val rec = recentPermissionProbes.getOrPut(trackHost) { PermissionProbeRecord() }
+            synchronized(rec) {
+                if (nowMs - rec.lastSeenMs > 30_000L) {
+                    rec.types.clear()
+                }
+                rec.types.add(permissionType)
+                rec.lastSeenMs = nowMs
+                if (rec.types.size >= 2) {
+                    return PermissionProbeVerdict(
+                        isSuspicious = true,
+                        level = RiskLevel.CAUTION,
+                        reason = "Requested multiple hardware permissions rapidly (${rec.types.joinToString(", ")})"
+                    )
+                }
+            }
+        }
+
+        return PermissionProbeVerdict(isSuspicious = false, level = RiskLevel.SAFE)
+    }
+
+    private fun isSameRegistrableSite(hostA: String, hostB: String): Boolean {
+        if (hostA == hostB) return true
+        val regA = hostA.split('.').takeLast(2).joinToString(".")
+        val regB = hostB.split('.').takeLast(2).joinToString(".")
+        return regA.isNotBlank() && regA == regB
+    }
 
     fun scanUrl(url: String, blockedTrackerCount: Int = 0): SecurityAssessment {
         val trimmed = url.trim()
@@ -78,61 +161,61 @@ object SecurityScanner {
         val path = uri?.path?.lowercase(Locale.US).orEmpty()
         val rawLower = trimmed.lowercase(Locale.US)
 
-        // 1. Transport security
+        if (scheme == "data" && rawLower.contains("text/html")) {
+            score += 4
+            reasons.add("Embedded data:HTML payload can spoof login pages offline.")
+            tags.add("Data payload")
+        }
+
         if (scheme == "http") {
             score += 2
-            reasons.add("Unencrypted HTTP connection — data can be intercepted.")
+            reasons.add("Unencrypted HTTP connection — traffic and IP metadata are exposed.")
             tags.add("Insecure HTTP")
         }
 
-        // 2. Credential spoof via '@' in authority
         if (uri?.userInfo != null || trimmed.substringBefore("/", trimmed).contains("@")) {
             score += 4
             reasons.add("URL contains '@' spoof pattern hiding the real destination.")
             tags.add("Spoof pattern")
         }
 
-        // 3. Punycode / look-alike domain
         if (host.contains("xn--")) {
             score += 3
             reasons.add("Uses international punycode characters (possible look-alike site).")
             tags.add("Look-alike host")
         }
 
-        // 4. Raw IP host
         if (IP_REGEX.matches(host)) {
             score += 2
-            reasons.add("Connects directly to a numeric IP address instead of a domain.")
+            reasons.add("Connects directly to a numeric IP address instead of a verified domain.")
             tags.add("Raw IP")
         }
 
-        // 5. Risky TLD
-        if (RISKY_TLDS.any { host.endsWith(it) }) {
+        if (host in KNOWN_SHORTENERS) {
             score += 2
-            reasons.add("Uses a high-abuse domain extension (${host.substringAfterLast('.')}).")
-            tags.add("Risky TLD")
+            reasons.add("Link shortener ($host) hides final destination before redirect.")
+            tags.add("Shortener")
         }
 
-        // 6. Deep subdomain obfuscation
-        val dotCount = host.count { it == '.' }
-        if (dotCount >= 4) {
-            score += 2
-            reasons.add("Unusually deep subdomain chain ($dotCount dots).")
-            tags.add("Long host")
-        }
-
-        // 7. Brand phishing heuristic
         val isOfficial = TRUSTED_BRAND_DOMAINS.any { host == it || host.endsWith(".$it") }
         if (!isOfficial) {
-            val matchedKw = PHISHING_KEYWORDS.firstOrNull { rawLower.contains(it) }
-            if (matchedKw != null && (scheme == "http" || dotCount >= 3 || host.contains('-'))) {
-                score += 2
-                reasons.add("Contains sensitive keyword \"$matchedKw\" on an unverified domain.")
+            val matchedKeywords = PHISHING_KEYWORDS.filter { rawLower.contains(it) }
+            val matchedKw = matchedKeywords.firstOrNull()
+            // Flag credential-harvesting combinations (2+ keywords) or sensitive auth words over insecure/spoofed transports,
+            // never single normal keywords on clean HTTPS indie domains or deep CDN/SaaS subdomains.
+            if (matchedKeywords.size >= 2 || (matchedKw != null && (scheme == "http" || host.contains("xn--") || IP_REGEX.matches(host)))) {
+                score += if (matchedKeywords.size >= 2) 4 else 3
+                reasons.add("Contains credential phishing pattern (${matchedKeywords.take(3).joinToString(", ")}) on an unverified host.")
                 tags.add("Phishing risk")
             }
         }
 
-        // 8. Data-collection / tracker URL parameters
+        if (trimmed.length > 260 && rawLower.contains("%")) {
+            score += 2
+            reasons.add("Heavily percent-encoded long URL often used to evade filters.")
+            tags.add("Obfuscated URL")
+        }
+
         val queryKeys = runCatching { uri?.queryParameterNames.orEmpty() }.getOrDefault(emptySet())
         val trackerParamCount = queryKeys.count { k ->
             val lk = k.lowercase(Locale.US)
@@ -144,22 +227,20 @@ object SecurityScanner {
             if (score == 0) score += 1
         }
 
-        // 9. Blocked ads/trackers (informational badge only — never treat ad-blocked sites like YouTube as suspicious)
         if (blockedTrackerCount > 0) {
             tags.add("$blockedTrackerCount blocked")
         }
 
-        // 10. Direct executable path
         val ext = path.substringAfterLast('.', "").takeIf { path.contains('.') }.orEmpty()
         if (ext in DANGEROUS_EXTENSIONS) {
-            score += 2
+            score += 3
             reasons.add("Points directly to an executable or installable file (.$ext).")
             tags.add(".$ext file")
         }
 
         return when {
             score >= 4 -> SecurityAssessment(RiskLevel.DANGER, "High risk link detected", reasons, tags)
-            score >= 2 -> SecurityAssessment(RiskLevel.CAUTION, "Suspicious link · Check details", reasons, tags)
+            score >= 2 -> SecurityAssessment(RiskLevel.CAUTION, "Suspicious pattern · Sandbox recommended", reasons, tags)
             else -> SecurityAssessment(RiskLevel.SAFE, "Connection looks safe", reasons, tags)
         }
     }
@@ -178,7 +259,6 @@ object SecurityScanner {
         val parts = cleanName.split('.').filter { it.isNotBlank() }
         val ext = if (parts.size >= 2) parts.last() else ""
 
-        // Double extension check (e.g., invoice.pdf.exe, photo.jpg.apk)
         if (parts.size >= 3) {
             val prev = parts[parts.size - 2]
             if (ext in DANGEROUS_EXTENSIONS && prev in DECOY_EXTENSIONS) {
@@ -189,17 +269,18 @@ object SecurityScanner {
         }
 
         if (ext in DANGEROUS_EXTENSIONS) {
-            score += if (ext == "apk" || ext == "exe" || ext == "msi" || ext == "sh" || ext == "bat") 3 else 2
-            reasons.add("File type .$ext can run code or install apps. Only open if you trust the sender.")
+            score += if (ext in setOf("apk", "aab", "exe", "msi", "sh", "bat", "dex", "elf")) 3 else 2
+            reasons.add("File type .$ext can execute code or install packages. Verify the publisher first.")
             if (".$ext file" !in tags) tags.add(".$ext file")
         } else if (ext in ARCHIVE_EXTENSIONS) {
+            score += 1
             tags.add("Archive .$ext")
         }
 
         val mime = mimeType.lowercase(Locale.US)
-        if (mime.contains("android.package-archive") || mime.contains("x-msdownload") || mime.contains("x-sh")) {
+        if (mime.contains("android.package-archive") || mime.contains("x-msdownload") || mime.contains("x-sh") || mime.contains("x-executable")) {
             if (score < 3) score += 2
-            if (reasons.none { it.contains("run code") }) {
+            if (reasons.none { it.contains("execute code") }) {
                 reasons.add("Server labels this download as an executable package.")
             }
         }
@@ -212,9 +293,9 @@ object SecurityScanner {
         }
 
         return when {
-            score >= 4 -> SecurityAssessment(RiskLevel.DANGER, "High risk file · Scan advised", reasons.distinct(), tags.distinct())
+            score >= 4 -> SecurityAssessment(RiskLevel.DANGER, "High risk file · Scan before opening", reasons.distinct(), tags.distinct())
             score >= 2 -> SecurityAssessment(RiskLevel.CAUTION, "Caution before opening", reasons.distinct(), tags.distinct())
-            else -> SecurityAssessment(RiskLevel.SAFE, "Checked · No obvious risk", reasons.distinct(), tags.distinct())
+            else -> SecurityAssessment(RiskLevel.SAFE, "Checked · No obvious malware risk", reasons.distinct(), tags.distinct())
         }
     }
 }

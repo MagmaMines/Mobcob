@@ -118,6 +118,7 @@ import com.example.data.BookmarkEntity
 import com.example.data.BrowserSettings
 import com.example.data.HistoryEntity
 import com.example.data.HomepageWallpaper
+import com.example.data.SearchEngine
 import com.example.engine.BrowserWorkerPool
 import com.example.engine.UrlHelper
 import com.example.ui.theme.PrivateAccent
@@ -152,7 +153,8 @@ fun StartPage(
     onOpenOffline: () -> Unit,
     onAddShortcut: () -> Unit,
     modifier: Modifier = Modifier,
-    isBatterySaverActive: Boolean = false
+    isBatterySaverActive: Boolean = false,
+    onSelectSearchEngine: (SearchEngine) -> Unit = {}
 ) {
     val customWallpaperExists = remember(settings.customWallpaperPath) {
         settings.customWallpaperPath.isNotBlank() &&
@@ -461,25 +463,76 @@ fun StartPage(
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(9.dp)
                                 ) {
-                                    val searchAccent = if (isPrivate) PrivateAccent else MaterialTheme.colorScheme.primary
-                                    Box(
-                                        modifier = Modifier
-                                            .size(30.dp)
-                                            .graphicsLayer {
-                                                scaleX = lensScale
-                                                scaleY = lensScale
-                                                rotationZ = lensTilt
+                                    val activeEngine = remember(settings.searchEngine) {
+                                        SearchEngine.entries.firstOrNull { it.id == settings.searchEngine }
+                                            ?: SearchEngine.DUCKDUCKGO
+                                    }
+                                    var showEngineMenu by remember { mutableStateOf(false) }
+                                    Box {
+                                        Box(
+                                            modifier = Modifier
+                                                .minimumInteractiveComponentSize()
+                                                .size(34.dp)
+                                                .graphicsLayer {
+                                                    scaleX = lensScale
+                                                    scaleY = lensScale
+                                                    rotationZ = lensTilt
+                                                }
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                                                    showEngineMenu = true
+                                                }
+                                                .testTag("start_page_engine_switcher"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            SearchEngineLogo(
+                                                engine = activeEngine,
+                                                size = 30.dp,
+                                                modifier = Modifier.clip(CircleShape)
+                                            )
+                                        }
+                                        DropdownMenu(
+                                            expanded = showEngineMenu,
+                                            onDismissRequest = { showEngineMenu = false }
+                                        ) {
+                                            SearchEngine.entries.forEach { engine ->
+                                                val engineLabel = if (engine == SearchEngine.CUSTOM) {
+                                                    settings.customSearchName
+                                                } else {
+                                                    engine.label
+                                                }
+                                                val isSelected = engine == activeEngine
+                                                DropdownMenuItem(
+                                                    leadingIcon = {
+                                                        SearchEngineLogo(
+                                                            engine = engine,
+                                                            size = 24.dp,
+                                                            modifier = Modifier.clip(CircleShape)
+                                                        )
+                                                    },
+                                                    text = {
+                                                        Text(
+                                                            text = engineLabel,
+                                                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium
+                                                        )
+                                                    },
+                                                    trailingIcon = if (isSelected) {
+                                                        {
+                                                            Icon(
+                                                                imageVector = Icons.Rounded.Check,
+                                                                contentDescription = "Selected",
+                                                                tint = MaterialTheme.colorScheme.primary
+                                                            )
+                                                        }
+                                                    } else null,
+                                                    onClick = {
+                                                        showEngineMenu = false
+                                                        onSelectSearchEngine(engine)
+                                                    }
+                                                )
                                             }
-                                            .clip(CircleShape)
-                                            .background(searchAccent.copy(alpha = if (isSearchBarPressed) 0.24f else 0.14f)),
-                                        contentAlignment = Alignment.Center
-                                    ) {
-                                        Icon(
-                                            imageVector = Icons.Outlined.Search,
-                                            contentDescription = null,
-                                            tint = searchAccent,
-                                            modifier = Modifier.size(17.dp)
-                                        )
+                                        }
                                     }
                                     Text(
                                         text = stringResource(R.string.omnibox_placeholder),
@@ -496,8 +549,8 @@ fun StartPage(
                                                 scaleY = if (isSearchBarPressed) 1.08f else 1f
                                             }
                                             .clip(RoundedCornerShape(99.dp))
-                                            .background(SecureGreen.copy(alpha = if (isSearchBarPressed) 0.24f else 0.16f))
-                                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                                            .background(SecureGreen)
+                                            .padding(horizontal = 9.dp, vertical = 4.dp)
                                     ) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
@@ -506,13 +559,13 @@ fun StartPage(
                                             Icon(
                                                 Icons.Rounded.Shield,
                                                 contentDescription = "Shield active",
-                                                tint = SecureGreen,
+                                                tint = Color.White,
                                                 modifier = Modifier.size(12.dp)
                                             )
                                             Text(
                                                 text = "Safe",
                                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                                color = SecureGreen
+                                                color = Color.White
                                             )
                                         }
                                     }

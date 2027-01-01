@@ -327,12 +327,12 @@ fun ApplePromptDialog(
                     if (!badgeText.isNullOrBlank()) {
                         Surface(
                             shape = RoundedCornerShape(99.dp),
-                            color = accent.copy(alpha = 0.14f)
+                            color = accent
                         ) {
                             Text(
                                 text = badgeText,
                                 style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = accent,
+                                color = Color.White,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp)
                             )
                         }
@@ -376,8 +376,8 @@ fun ApplePromptDialog(
                             }
                         }
 
-                        val confirmBg = if (confirmIsPrimary) accent else accent.copy(alpha = 0.14f)
-                        val confirmFg = if (confirmIsPrimary) contrastOn(accent) else accent
+                        val confirmBg = accent
+                        val confirmFg = Color.White
                         Surface(
                             shape = RoundedCornerShape(99.dp),
                             color = confirmBg,

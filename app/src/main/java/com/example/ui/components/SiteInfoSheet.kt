@@ -73,7 +73,9 @@ fun SiteInfoSheet(
     onSaveOffline: () -> Unit,
     onDismiss: () -> Unit,
     onToggleMute: () -> Unit = {},
-    onOpenInExternalBrowser: () -> Unit = {}
+    onOpenInExternalBrowser: () -> Unit = {},
+    onLeaveSandbox: () -> Unit = {},
+    onSelectContainer: (com.example.data.TabContainer) -> Unit = {}
 ) {
     val isInternal = UrlHelper.isInternalUrl(tab.url)
     val isHome = tab.url == MOBCOB_HOME_URL
@@ -224,10 +226,73 @@ fun SiteInfoSheet(
                 }
             }
 
+            // Sandbox isolation card when active
+            if (tab.isSandboxed) {
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = Color(0xFFB45309),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(Space.md),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                Icon(Icons.Outlined.Shield, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+                                Text(
+                                    text = "Isolated Sandbox Active",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White
+                                )
+                            }
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = Color.White.copy(alpha = 0.22f),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .clickable {
+                                        onDismiss()
+                                        onLeaveSandbox()
+                                    }
+                            ) {
+                                Text(
+                                    text = "Still Watch Normally",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                                )
+                            }
+                        }
+                        Text(
+                            text = "Location, Wi-Fi/Connection APIs, WebRTC local IPs, clipboard reads, and unapproved downloads are stubbed/quarantined.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.92f)
+                        )
+                        if (tab.sandboxActions.isNotEmpty()) {
+                            tab.sandboxActions.takeLast(4).forEach { act ->
+                                Text(
+                                    text = "• $act",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = Color.White
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             // Shield count summary
             Surface(
                 shape = RoundedCornerShape(14.dp),
-                color = shieldContainer,
+                color = if (tab.isPrivate) PrivateAccent else SecureGreen,
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Row(
@@ -235,31 +300,78 @@ fun SiteInfoSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(Space.sm)
                 ) {
-                    Icon(Icons.Outlined.Shield, contentDescription = null, tint = shieldContent)
+                    Icon(Icons.Outlined.Shield, contentDescription = null, tint = Color.White)
                     Text(
                         text = if (tab.isPrivate) {
                             "Private tab · ${tab.blockedCount} ads & trackers blocked"
                         } else {
                             "${tab.blockedCount} ads & trackers blocked on this tab"
                         },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = shieldContent
+                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = Color.White
                     )
                 }
             }
 
             // Per-site controls
             Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                SiteToggleRow("Ad & tracker blocker", "Filter ads and analytics for this site", effectiveAdBlockEnabled, onToggleSiteAdBlock)
+                SiteToggleRow("Ad & tracker blocker", "AdblockerPro filters ads & trackers for this site", effectiveAdBlockEnabled, onToggleSiteAdBlock)
                 SiteToggleRow("JavaScript for this site", "Allow interactive scripts & web apps", effectiveJsEnabled, onToggleSiteJs)
                 SiteToggleRow(
                     "Cookies for this site",
-                    if (effectiveCookiesEnabled) "First-party cookies allowed · third-party blocked" else "Blocked & cleared for this site",
+                    if (effectiveCookiesEnabled) "First-party allowed · third-party blocked (enforced)" else "All cookies blocked & cleared for this site",
                     effectiveCookiesEnabled,
                     onToggleSiteCookies
                 )
                 SiteToggleRow("Mute page audio", "Silence videos and music on this tab", tab.isMuted) { onToggleMute() }
                 SiteToggleRow("Desktop layout", "Request desktop viewport", tab.isDesktopMode) { onToggleDesktop() }
+            }
+
+            if (!tab.isPrivate && !tab.isSandboxed) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = "Identity Container (isolated cookies & storage)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        com.example.data.TabContainer.entries.forEach { container ->
+                            val selected = tab.containerId == container.id
+                            val bg = if (selected) Color(container.accentHex) else MaterialTheme.colorScheme.surfaceContainerLow
+                            val fg = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
+                            Surface(
+                                shape = RoundedCornerShape(99.dp),
+                                color = bg,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(36.dp)
+                                    .clip(RoundedCornerShape(99.dp))
+                                    .border(
+                                        0.75.dp,
+                                        if (selected) Color(container.accentHex) else MaterialTheme.colorScheme.outlineVariant,
+                                        RoundedCornerShape(99.dp)
+                                    )
+                                    .clickable {
+                                        onSelectContainer(container)
+                                        onDismiss()
+                                    }
+                            ) {
+                                androidx.compose.foundation.layout.Box(contentAlignment = Alignment.Center) {
+                                    Text(
+                                        text = container.label,
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                        color = fg,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if (!isInternal) {
@@ -295,7 +407,7 @@ fun SiteInfoSheet(
                                 color = MaterialTheme.colorScheme.onSurface
                             )
                             Text(
-                                text = "Use Chrome for SharedArrayBuffer sites (WebView limitation)",
+                                text = "Open this page in another installed browser",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

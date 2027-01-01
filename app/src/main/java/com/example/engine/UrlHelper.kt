@@ -23,14 +23,28 @@ object UrlHelper {
             url.startsWith("mobcob://")
     }
 
+    private fun isPrivateOrLoopbackIp(host: String): Boolean {
+        if (host == "0.0.0.0" || host == "::1" || host == "[::1]") return true
+        val parts = host.split('.')
+        if (parts.size != 4) return false
+        val a = parts[0].toIntOrNull() ?: return false
+        val b = parts[1].toIntOrNull() ?: return false
+        val c = parts[2].toIntOrNull() ?: return false
+        val d = parts[3].toIntOrNull() ?: return false
+        if (a !in 0..255 || b !in 0..255 || c !in 0..255 || d !in 0..255) return false
+        return a == 127 ||
+            a == 10 ||
+            (a == 192 && b == 168) ||
+            (a == 172 && b in 16..31)
+    }
+
     fun isLocalhostUrl(url: String): Boolean {
         val host = extractHost(url)
+        if (host.isBlank()) return false
         return host == "localhost" ||
-            host == "127.0.0.1" ||
-            host == "10.0.2.2" ||
-            host == "::1" ||
-            host == "[::1]" ||
-            host.endsWith(".local")
+            host.endsWith(".localhost") ||
+            host.endsWith(".local") ||
+            isPrivateOrLoopbackIp(host)
     }
 
     fun isSecureUrl(url: String): Boolean {
@@ -83,11 +97,12 @@ object UrlHelper {
         }
 
         val hasSpaces = trimmed.contains(' ')
+        val hostCandidate = lower.substringBefore('/').substringBefore(':')
         if (!hasSpaces && (
-                lower == "localhost" ||
-                    lower.startsWith("localhost:") ||
-                    lower.startsWith("127.0.0.1") ||
-                    lower.startsWith("10.0.2.2")
+                hostCandidate == "localhost" ||
+                    hostCandidate.endsWith(".localhost") ||
+                    hostCandidate.endsWith(".local") ||
+                    isPrivateOrLoopbackIp(hostCandidate)
                 )
         ) {
             return "http://$trimmed"

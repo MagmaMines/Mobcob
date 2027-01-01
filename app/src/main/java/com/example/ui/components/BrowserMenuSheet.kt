@@ -175,21 +175,20 @@ fun BrowserMenuSheet(
                     // 1-Tap Instant Panic Burn Pill
                     Surface(
                         shape = RoundedCornerShape(16.dp),
-                        color = Color(0xFFF43F5E).copy(alpha = 0.15f),
+                        color = Color(0xFFE11D48),
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .height(48.dp)
-                            .border(0.85.dp, Color(0xFFF43F5E).copy(alpha = 0.35f), RoundedCornerShape(16.dp))
                             .bouncePress(pressedScale = 0.92f, enableHaptic = true) { onDismiss(); onBurnSession() }
                             .testTag("menu_burn_session")
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 12.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(5.dp)
                         ) {
-                            Icon(Icons.Outlined.LocalFireDepartment, contentDescription = "Burn session", tint = Color(0xFFF43F5E), modifier = Modifier.size(18.dp))
-                            Text("Burn", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = Color(0xFFF43F5E))
+                            Icon(Icons.Outlined.LocalFireDepartment, contentDescription = "Burn session", tint = Color.White, modifier = Modifier.size(18.dp))
+                            Text("Burn", style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold), color = Color.White)
                         }
                     }
                 }
@@ -473,7 +472,7 @@ private fun MenuPageChip(
 ) {
     Surface(
         shape = RoundedCornerShape(12.dp),
-        color = accent.copy(alpha = 0.14f),
+        color = accent,
         modifier = modifier
             .minimumInteractiveComponentSize()
             .height(38.dp)
@@ -485,9 +484,9 @@ private fun MenuPageChip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
-            Icon(icon, contentDescription = null, tint = accent, modifier = Modifier.size(15.dp))
+            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
             Spacer(Modifier.size(3.dp))
-            Text(label, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = accent, maxLines = 1)
+            Text(label, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = Color.White, maxLines = 1)
         }
     }
 }
@@ -568,8 +567,8 @@ private fun MenuIconChip(
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val bg = if (active) accent else accent.copy(alpha = 0.15f)
-    val fg = if (active) contrastOn(bg) else accent
+    val bg = if (active) accent else MaterialTheme.colorScheme.surfaceContainerHigh
+    val fg = if (active) Color.White else MaterialTheme.colorScheme.onSurface
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = bg,
@@ -577,6 +576,11 @@ private fun MenuIconChip(
             .minimumInteractiveComponentSize()
             .size(38.dp)
             .clip(RoundedCornerShape(12.dp))
+            .border(
+                width = if (active) 0.dp else 0.75.dp,
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.50f),
+                shape = RoundedCornerShape(12.dp)
+            )
             .bouncePress(pressedScale = 0.88f, enableHaptic = true, onClick = onClick)
     ) {
         Box(contentAlignment = Alignment.Center) {

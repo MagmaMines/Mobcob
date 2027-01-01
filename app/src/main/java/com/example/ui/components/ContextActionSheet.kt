@@ -1,10 +1,9 @@
 package com.example.ui.components
 
 import android.annotation.SuppressLint
-import android.webkit.WebResourceRequest
-import android.webkit.WebSettings
-import android.webkit.WebView
-import android.webkit.WebViewClient
+import android.net.Uri
+import android.view.ViewGroup
+import android.widget.FrameLayout
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -90,7 +89,8 @@ import coil.request.ImageRequest
 import com.example.data.ContextPanelTarget
 import com.example.data.ContextTargetKind
 import com.example.engine.BrowserWorkerPool
-import com.example.engine.MobcobWebViewFactory
+import com.example.engine.GeckoEngineInfo
+import com.example.engine.MobcobWebScripts
 import com.example.engine.QrCodeGenerator
 import com.example.engine.RiskLevel
 import com.example.engine.SecurityScanner
@@ -117,8 +117,8 @@ data class ResolvedContextTargets(
  */
 fun resolveContextTargets(target: ContextPanelTarget): ResolvedContextTargets {
     val pageBase = target.pageUrl.takeIf { it.startsWith("http", ignoreCase = true) }
-    val primary = MobcobWebViewFactory.normalizeWebUrl(target.url.ifBlank { target.pageUrl }, pageBase)
-    val wrapping = MobcobWebViewFactory.normalizeWebUrl(target.pageLinkUrl, pageBase)
+    val primary = MobcobWebScripts.normalizeWebUrl(target.url.ifBlank { target.pageUrl }, pageBase)
+    val wrapping = MobcobWebScripts.normalizeWebUrl(target.pageLinkUrl, pageBase)
     return when (target.kind) {
         ContextTargetKind.IMAGE -> {
             val distinctWrap = wrapping.takeIf {
@@ -408,7 +408,7 @@ fun ContextActionSheet(
                                                 val thumbReq = remember(primaryUrl, target.pageUrl) {
                                                     ImageRequest.Builder(context)
                                                         .data(primaryUrl)
-                                                        .addHeader("User-Agent", MobcobWebViewFactory.chromeMobileUserAgent(context))
+                                                        .addHeader("User-Agent", GeckoEngineInfo.mobileUserAgent())
                                                         .apply {
                                                             val ref = target.pageUrl.takeIf { it.startsWith("http", true) }
                                                             if (ref != null) addHeader("Referer", ref)
@@ -627,7 +627,7 @@ private fun ImagePreviewPane(
     val previewRequest = remember(imageUrl, refererUrl) {
         ImageRequest.Builder(context)
             .data(imageUrl)
-            .addHeader("User-Agent", MobcobWebViewFactory.chromeMobileUserAgent(context))
+            .addHeader("User-Agent", GeckoEngineInfo.mobileUserAgent())
             .apply {
                 val ref = refererUrl.takeIf { it.startsWith("http", true) }
                 if (ref != null) addHeader("Referer", ref)
@@ -753,39 +753,35 @@ private fun SitePreviewPane(
     onClose: () -> Unit
 ) {
     val context = LocalContext.current
-    val previewWebView = remember(url) {
-        WebView(context).apply {
-            setBackgroundColor(android.graphics.Color.WHITE)
-            settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
-            settings.loadWithOverviewMode = false
-            settings.useWideViewPort = true
-            settings.userAgentString = WebSettings.getDefaultUserAgent(context)
-                .replace("; wv)", ")")
-                .replace("; wv;", ";")
-                .replace(Regex("Version/\\d+\\.\\d+\\s*"), "")
-                .trim()
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
-                settings.isAlgorithmicDarkeningAllowed = false
-            }
-            if (android.os.Build.VERSION.SDK_INT in android.os.Build.VERSION_CODES.Q..android.os.Build.VERSION_CODES.S_V2) {
-                @Suppress("DEPRECATION")
-                settings.forceDark = WebSettings.FORCE_DARK_OFF
-            }
-            webViewClient = object : WebViewClient() {
-                override fun shouldOverrideUrlLoading(view: WebView?, request: WebResourceRequest?): Boolean {
-                    val req = request ?: return false
-                    val scheme = req.url?.scheme?.lowercase().orEmpty()
-                    return scheme != "http" && scheme != "https"
+    val previewSession = remember(url) {
+        val rt = GeckoEngineInfo.ensureRuntime(context)
+        val settings = org.mozilla.geckoview.GeckoSessionSettings.Builder()
+            .usePrivateMode(true)
+            .allowJavascript(true)
+            .useTrackingProtection(true)
+            .build()
+        org.mozilla.geckoview.GeckoSession(settings).apply {
+            navigationDelegate = object : org.mozilla.geckoview.GeckoSession.NavigationDelegate {
+                override fun onLoadRequest(
+                    session: org.mozilla.geckoview.GeckoSession,
+                    request: org.mozilla.geckoview.GeckoSession.NavigationDelegate.LoadRequest
+                ): org.mozilla.geckoview.GeckoResult<org.mozilla.geckoview.AllowOrDeny> {
+                    val scheme = runCatching { Uri.parse(request.uri).scheme?.lowercase() }.getOrNull().orEmpty()
+                    return if (scheme == "http" || scheme == "https" || scheme == "about") {
+                        org.mozilla.geckoview.GeckoResult.allow()
+                    } else {
+                        org.mozilla.geckoview.GeckoResult.deny()
+                    }
                 }
             }
-            loadUrl(url)
+            open(rt)
+            loadUri(url)
         }
     }
-    DisposableEffect(previewWebView) {
+    DisposableEffect(previewSession) {
         onDispose {
-            previewWebView.stopLoading()
-            previewWebView.destroy()
+            runCatching { previewSession.stop() }
+            runCatching { previewSession.close() }
         }
     }
 
@@ -816,7 +812,26 @@ private fun SitePreviewPane(
         }
 
         AndroidView(
-            factory = { previewWebView },
+            factory = { ctx ->
+                org.mozilla.geckoview.GeckoView(ctx).apply {
+                    layoutParams = FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT
+                    )
+                    setSession(previewSession)
+                }
+            },
+            update = { gv ->
+                if (gv.session !== previewSession) {
+                    runCatching { gv.releaseSession() }
+                    gv.setSession(previewSession)
+                }
+            },
+            onRelease = { gv ->
+                if (gv.session === previewSession) {
+                    runCatching { gv.releaseSession() }
+                }
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .height(310.dp)

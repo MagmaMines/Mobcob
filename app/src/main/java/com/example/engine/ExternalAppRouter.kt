@@ -55,7 +55,9 @@ object ExternalAppRouter {
         "bing.com",
         "www.startpage.com",
         "startpage.com",
-        "en.wikipedia.org"
+        "en.wikipedia.org",
+        "translate.google.com",
+        "translate.googleusercontent.com"
     )
 
     private val AUTH_HOST_PREFIXES = listOf(
@@ -259,9 +261,7 @@ object ExternalAppRouter {
     }
 
     /**
-     * Opens an HTTP(S) page in another installed browser (preferring Chrome/Brave if present),
-     * skipping Mobcob itself. Useful for sites that require full Chromium Site Isolation /
-     * SharedArrayBuffer (not supported inside Android WebView, Chromium #40914606).
+     * Opens an HTTP(S) page in another installed browser, skipping Mobcob itself.
      */
     fun openInExternalBrowser(context: Context, url: String): Boolean {
         val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
@@ -278,13 +278,7 @@ object ExternalAppRouter {
                 .filter { it != context.packageName }
         }.getOrDefault(emptyList())
 
-        val preferred = listOf(
-            "com.android.chrome",
-            "com.brave.browser",
-            "org.mozilla.firefox",
-            "com.microsoft.emmx"
-        ).firstOrNull { it in candidates } ?: candidates.firstOrNull()
-
+        val preferred = candidates.firstOrNull()
         if (preferred != null) {
             val targetIntent = Intent(Intent.ACTION_VIEW, uri).apply {
                 addCategory(Intent.CATEGORY_BROWSABLE)

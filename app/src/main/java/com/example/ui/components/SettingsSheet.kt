@@ -94,6 +94,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
@@ -113,13 +114,16 @@ import com.example.data.TabAutoDelete
 import com.example.data.ThemeMode
 import com.example.data.ThemePalette
 import com.example.data.BatterySaverMode
-import com.example.data.BrowserEngine
+import com.example.engine.GeckoEngineInfo
 import com.example.data.CURATED_WALLPAPER_GRADIENTS
 import com.example.data.MemoryTelemetrySnapshot
+import com.example.data.SecurityAuditEntity
 import com.example.data.ToolbarPosition
 import com.example.engine.BrowserWorkerPool
 import com.example.ui.theme.Space
 import com.example.ui.theme.contrastOn
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.WifiOff
 
 @Composable
 fun SettingsSheet(
@@ -152,7 +156,11 @@ fun SettingsSheet(
     isBatterySaverActive: Boolean = false,
     memoryTelemetry: MemoryTelemetrySnapshot = MemoryTelemetrySnapshot(),
     onUpdateGradient: (startHex: Long, endHex: Long, angle: Float, selectAsWallpaper: Boolean) -> Unit = { _, _, _, _ -> },
-    onSwitchEngine: (BrowserEngine) -> Unit = {}
+    securityAudits: List<SecurityAuditEntity> = emptyList(),
+    onOpenAuditInSandbox: (SecurityAuditEntity) -> Unit = {},
+    onOpenAuditNormally: (SecurityAuditEntity) -> Unit = {},
+    onDeleteAudit: (Long) -> Unit = {},
+    onClearAllAudits: () -> Unit = {}
 ) {
     BackHandler(onBack = onDismiss)
 
@@ -162,16 +170,17 @@ fun SettingsSheet(
     var selectedCategory by remember { mutableStateOf("All") }
     var settingsQuery by remember { mutableStateOf("") }
 
-    val categories = listOf("All", "Wallpaper", "Search", "Appearance", "Privacy", "Speed", "DevTools", "About")
+    val categories = listOf("All", "Wallpaper", "Search", "Appearance", "Privacy", "Audit", "Speed", "DevTools", "About")
     val categoryKeywords = remember {
         mapOf(
             "Wallpaper" to "wallpaper video photo crop background autoplay theme",
             "Search" to "search engine duckduckgo google bing brave custom suggestions",
             "Appearance" to "color palette theme dark light toolbar url bar density font zoom accent",
-            "Privacy" to "privacy security cookie https ad blocker tracker lock pin vault wipe history suspicious safety alert banner",
+            "Privacy" to "privacy security cookie https ad blocker tracker lock pin vault wipe history suspicious safety alert banner doh dns webrtc ip wifi fingerprint sandbox",
+            "Audit" to "audit sandbox suspicious malware blocked report clean log",
             "Speed" to "speed worker pool lite data saver offline desktop notification open links in apps",
             "DevTools" to "dev tools console dom storage oled black white grayscale monochrome",
-            "About" to "about docs python api license credits fons publicus"
+            "About" to "about docs python api license credits fons publicus functions"
         )
     }
 
@@ -252,7 +261,7 @@ fun SettingsSheet(
                             contentAlignment = Alignment.Center
                         ) {
                             Text(
-                                text = cat,
+                                text = if (cat == "Audit" && securityAudits.isNotEmpty()) "Audit (${securityAudits.size})" else cat,
                                 style = MaterialTheme.typography.labelLarge,
                                 color = pillFg
                             )
@@ -700,19 +709,193 @@ fun SettingsSheet(
                         if (selectedCategory == "All" || selectedCategory == "Privacy") {
                             StaggeredEntrance(4) {
                                 SettingsSectionCard(Icons.Outlined.Shield, Color(0xFF059669), "Privacy & Security") {
-                                    SettingsSwitchRow(Icons.Outlined.Https, Color(0xFF059669), "HTTPS-Only", "Block insecure HTTP", settings.httpsOnlyMode) { v ->
+                                    // 1-Tap Shield Presets for effortless protection
+                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Text(
+                                            text = "1-Tap Shield Preset",
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(Space.xs)
+                                        ) {
+                                            com.example.data.PrivacyPreset.entries.forEach { preset ->
+                                                val active = settings.privacyPreset == preset.id
+                                                FilterChip(
+                                                    selected = active,
+                                                    onClick = {
+                                                        onUpdateSettings {
+                                                            com.example.engine.PrivacyShieldEngine.applyPreset(it, preset)
+                                                        }
+                                                    },
+                                                    label = { Text(preset.label, maxLines = 1) },
+                                                    modifier = Modifier.weight(1f)
+                                                )
+                                            }
+                                        }
+                                        val activePresetObj = com.example.data.PrivacyPreset.entries
+                                            .firstOrNull { it.id == settings.privacyPreset }
+                                            ?: com.example.data.PrivacyPreset.STANDARD
+                                        Text(
+                                            text = activePresetObj.summary,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    SettingsSwitchRow(Icons.Outlined.Https, Color(0xFF059669), "HTTPS-Only", "Block insecure HTTP (localhost allowed)", settings.httpsOnlyMode) { v ->
                                         onUpdateSettings { it.copy(httpsOnlyMode = v) }
                                     }
-                                    SettingsSwitchRow(Icons.Outlined.Block, Color(0xFFDC2626), "Ad & Tracker Blocker", "Faster, cleaner pages", settings.adBlockerEnabled) { v ->
+                                    SettingsSwitchRow(Icons.Outlined.Block, Color(0xFFDC2626), "AdblockerPro & CNAME Tracker Shield", "Blocks ads, trackers, disguised subdomains & sends GPC", settings.adBlockerEnabled) { v ->
                                         onUpdateSettings { it.copy(adBlockerEnabled = v, trackerShield = v) }
+                                    }
+                                    SettingsSwitchRow(Icons.Outlined.LinkOff, Color(0xFF0284C7), "Auto-strip tracking parameters", "Remove utm_, fbclid & gclid automatically on links", settings.stripTrackingOnNavigate) { v ->
+                                        onUpdateSettings { it.copy(stripTrackingOnNavigate = v) }
+                                    }
+                                    SettingsSwitchRow(Icons.Outlined.LinkOff, Color(0xFF0F766E), "Trim Referrer & Bounce Tracking", "Shorten Referer headers & wipe redirect tracker cookies", settings.bounceTrackingMitigation) { v ->
+                                        onUpdateSettings { it.copy(bounceTrackingMitigation = v, trimReferrerHeader = v) }
+                                    }
+                                    SettingsSwitchRow(Icons.Outlined.Shield, Color(0xFF0369A1), "Block Local Network Access", "Stop public sites from scanning 192.168.x.x / localhost", settings.blockLocalNetworkAccess) { v ->
+                                        onUpdateSettings { it.copy(blockLocalNetworkAccess = v) }
+                                    }
+                                    SettingsSwitchRow(Icons.Outlined.VisibilityOff, Color(0xFF7C3AED), "Fingerprint Farbling", "Subtle session noise on Canvas & AudioContext", settings.farblingEnabled) { v ->
+                                        onUpdateSettings { it.copy(farblingEnabled = v) }
+                                    }
+                                    SettingsSwitchRow(Icons.Outlined.Memory, Color(0xFF4338CA), "Hardware & Sensor Shield", "Hide battery, exact RAM, CPU cores & gamepads", settings.blockHardwareApis) { v ->
+                                        onUpdateSettings { it.copy(blockHardwareApis = v) }
+                                    }
+                                    SettingsSwitchRow(Icons.Outlined.Crop, Color(0xFF475569), "Letterboxing", "Add subtle viewport margins to resist screen sizing", settings.letterboxingEnabled) { v ->
+                                        onUpdateSettings { it.copy(letterboxingEnabled = v) }
+                                    }
+                                    SettingsSwitchRow(Icons.Outlined.Lock, Color(0xFFBE185D), "Block Private Tab Screenshots", "Uses OS FLAG_SECURE on Private tabs", settings.blockPrivateScreenshots) { v ->
+                                        onUpdateSettings { it.copy(blockPrivateScreenshots = v) }
+                                    }
+                                    var proxyDraft by remember(settings.customProxyRule) { mutableStateOf(settings.customProxyRule) }
+                                    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                        Text(
+                                            text = "Proxy / Tor (Orbot) Routing",
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                        Text(
+                                            text = "Optional HTTP/SOCKS5 proxy (e.g. socks5://127.0.0.1:9050 for Orbot) applied directly in Gecko Necko with remote DNS. Leave empty for system default.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(Space.xs),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            OutlinedTextField(
+                                                value = proxyDraft,
+                                                onValueChange = { proxyDraft = it },
+                                                singleLine = true,
+                                                placeholder = { Text("socks5://127.0.0.1:9050") },
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Button(
+                                                onClick = { onUpdateSettings { it.copy(customProxyRule = proxyDraft.trim()) } },
+                                                modifier = Modifier.height(48.dp)
+                                            ) {
+                                                Text(if (proxyDraft.isBlank()) "Clear" else "Apply")
+                                            }
+                                        }
+                                    }
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = Color(0xFF059669).copy(alpha = 0.10f),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.padding(10.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Icon(Icons.Outlined.Security, contentDescription = null, tint = Color(0xFF059669), modifier = Modifier.size(18.dp))
+                                            Text(
+                                                text = "Zero-Telemetry build · No vendor analytics, crash beacons, or cloud AI syncing bundled.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                        }
                                     }
                                     SettingsSwitchRow(Icons.Outlined.Cookie, Color(0xFFB45309), "First-party cookies", "Needed for sign-ins", settings.acceptCookies) { v ->
                                         onUpdateSettings { it.copy(acceptCookies = v) }
                                     }
-                                    SettingsSwitchRow(Icons.Outlined.Security, Color(0xFF9333EA), "Third-party cookies", "Blocked by default", settings.thirdPartyCookies) { v ->
+                                    SettingsSwitchRow(
+                                        Icons.Outlined.Security,
+                                        Color(0xFF9333EA),
+                                        "Third-party cookies",
+                                        if (settings.thirdPartyCookies) "Allowed across sites (less private)" else "Blocked at engine level (1st-party only)",
+                                        settings.thirdPartyCookies
+                                    ) { v ->
                                         onUpdateSettings { it.copy(thirdPartyCookies = v) }
                                     }
-                                    SettingsSwitchRow(Icons.Outlined.Layers, Color(0xFF0369A1), "Block pop-ups", "Stop auto windows", settings.blockPopups) { v ->
+                                    SettingsSwitchRow(
+                                        Icons.Outlined.Dns,
+                                        Color(0xFF0284C7),
+                                        "Encrypted DNS (DoH) & WebRTC IP Shield",
+                                        "Hide DNS lookups & mask local WebRTC ICE IP leaks",
+                                        settings.dohEnabled
+                                    ) { v ->
+                                        onUpdateSettings { it.copy(dohEnabled = v) }
+                                    }
+                                    if (settings.dohEnabled) {
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(Space.sm)
+                                        ) {
+                                            listOf(
+                                                "Cloudflare" to "https://mozilla.cloudflare-dns.com/dns-query",
+                                                "Quad9" to "https://dns.quad9.net/dns-query"
+                                            ).forEach { (label, uri) ->
+                                                FilterChip(
+                                                    selected = settings.dohProviderUrl == uri,
+                                                    onClick = { onUpdateSettings { it.copy(dohProviderUrl = uri) } },
+                                                    label = { Text(label) }
+                                                )
+                                            }
+                                        }
+                                    }
+                                    SettingsSwitchRow(
+                                        Icons.Outlined.Shield,
+                                        Color(0xFF0F766E),
+                                        "Fingerprint Shield",
+                                        "Reduce browser & hardware uniqueness on websites",
+                                        settings.fingerprintShield
+                                    ) { v ->
+                                        onUpdateSettings { it.copy(fingerprintShield = v) }
+                                    }
+                                    SettingsSwitchRow(
+                                        Icons.Outlined.WifiOff,
+                                        Color(0xFF0369A1),
+                                        "Web Shield (Block Wi-Fi & Connection APIs)",
+                                        "Stub network/Wi-Fi info inside sandboxed sessions",
+                                        settings.blockWifiConnectionApi
+                                    ) { v ->
+                                        onUpdateSettings { it.copy(blockWifiConnectionApi = v) }
+                                    }
+                                    SettingsSwitchRow(
+                                        Icons.Outlined.Security,
+                                        Color(0xFFD97706),
+                                        "Ask before unsafe URL",
+                                        "Prompt before opening risky links with Sandbox option",
+                                        settings.askBeforeUnsafeUrl
+                                    ) { v ->
+                                        onUpdateSettings { it.copy(askBeforeUnsafeUrl = v) }
+                                    }
+                                    SettingsSwitchRow(
+                                        Icons.Outlined.Shield,
+                                        Color(0xFFB45309),
+                                        "Auto-Sandbox suspicious URLs",
+                                        "Isolate high-risk pages automatically & log to Audit",
+                                        settings.autoSandboxSuspiciousUrls
+                                    ) { v ->
+                                        onUpdateSettings { it.copy(autoSandboxSuspiciousUrls = v) }
+                                    }
+                                    SettingsSwitchRow(Icons.Outlined.Layers, Color(0xFF0369A1), "Block pop-ups", "Ask to block or open pop-ups in Sandbox", settings.blockPopups) { v ->
                                         onUpdateSettings { it.copy(blockPopups = v) }
                                     }
                                     SettingsSwitchRow(Icons.Outlined.PlayCircleOutline, Color(0xFFBE185D), "Block autoplay", "Tap to play media", settings.blockAutoplay) { v ->
@@ -730,7 +913,7 @@ fun SettingsSheet(
                                     SettingsSwitchRow(Icons.Outlined.LinkOff, Color(0xFF0284C7), "Clean tracking links", "Strip utm_, fbclid, gclid, si & igshid on copy/share", settings.stripTrackingOnCopy) { v ->
                                         onUpdateSettings { it.copy(stripTrackingOnCopy = v) }
                                     }
-                                    SettingsSwitchRow(Icons.Outlined.Security, Color(0xFFD97706), "Link safety alert banner", "Show banner on http:// or unusual links (off by default)", settings.safetyAlertsEnabled) { v ->
+                                    SettingsSwitchRow(Icons.Outlined.Security, Color(0xFFD97706), "Link safety alert banner", "Show banner on http:// or unusual links", settings.safetyAlertsEnabled) { v ->
                                         onUpdateSettings { it.copy(safetyAlertsEnabled = v) }
                                     }
 
@@ -786,17 +969,30 @@ fun SettingsSheet(
                                         Button(
                                             onClick = { showClearDataDialog = true },
                                             colors = ButtonDefaults.buttonColors(
-                                                containerColor = MaterialTheme.colorScheme.errorContainer,
-                                                contentColor = MaterialTheme.colorScheme.onErrorContainer
+                                                containerColor = Color(0xFFDC2626),
+                                                contentColor = Color.White
                                             ),
                                             modifier = Modifier.weight(1f).height(48.dp).testTag("settings_clear_data_button")
                                         ) {
-                                            Icon(Icons.Outlined.DeleteOutline, contentDescription = null, modifier = Modifier.size(18.dp))
+                                            Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.size(6.dp))
-                                            Text("Clear data", maxLines = 1)
+                                            Text("Clear data", color = Color.White, maxLines = 1)
                                         }
                                     }
                                 }
+                            }
+                        }
+
+                        // Security & Sandbox Audit Tab
+                        if (selectedCategory == "All" || selectedCategory == "Audit") {
+                            StaggeredEntrance(4) {
+                                SecurityAuditSection(
+                                    audits = securityAudits,
+                                    onOpenInSandbox = onOpenAuditInSandbox,
+                                    onOpenNormally = onOpenAuditNormally,
+                                    onDeleteAudit = onDeleteAudit,
+                                    onClearAll = onClearAllAudits
+                                )
                             }
                         }
 
@@ -849,29 +1045,54 @@ fun SettingsSheet(
                                         }
                                     }
 
-                                    // Rendering Engine selector (GeckoView 144 default vs Android WebView)
-                                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Text("Browser Engine", style = MaterialTheme.typography.labelLarge)
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(Space.sm)
+                                    // Official Mozilla GeckoView Engine Status
+                                    val engineCtx = LocalContext.current
+                                    val engineSnap = remember(engineCtx) { GeckoEngineInfo.snapshot(engineCtx) }
+                                    Surface(
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Column(
+                                            modifier = Modifier.padding(12.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
                                         ) {
-                                            BrowserEngine.entries.forEach { engine ->
-                                                FilterChip(
-                                                    selected = settings.browserEngine == engine.id,
-                                                    onClick = { onSwitchEngine(engine) },
-                                                    label = { Text(engine.label) },
-                                                    modifier = Modifier.testTag("engine_chip_${engine.id.lowercase()}")
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = "Browser Engine",
+                                                    style = MaterialTheme.typography.labelLarge
+                                                )
+                                                Text(
+                                                    text = "GeckoView ${engineSnap.majorVersion}",
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = Color.White,
+                                                    modifier = Modifier
+                                                        .background(Color(0xFF059669), RoundedCornerShape(99.dp))
+                                                        .padding(horizontal = 8.dp, vertical = 2.dp)
                                                 )
                                             }
+                                            Text(
+                                                text = "Mozilla GeckoView ${engineSnap.versionName} (${engineSnap.packageName})",
+                                                style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                                                color = MaterialTheme.colorScheme.onSurface
+                                            )
+                                            Text(
+                                                text = buildString {
+                                                    append("Bundled Gecko/SpiderMonkey engine · Fission: ")
+                                                    append(if (engineSnap.fissionEnabled) "On" else "Off")
+                                                    append(" · Containers: ")
+                                                    append(if (engineSnap.multiContainerSupported) "On" else "Off")
+                                                    append(" · DoH: ")
+                                                    append(if (engineSnap.dohSupported) "On" else "Off")
+                                                },
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
                                         }
-                                        val activeEng = BrowserEngine.entries.firstOrNull { it.id == settings.browserEngine }
-                                            ?: BrowserEngine.GECKOVIEW
-                                        Text(
-                                            text = activeEng.description,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
                                     }
 
                                     // Battery Saver Mode (auto-enables with OS Power Save Mode)

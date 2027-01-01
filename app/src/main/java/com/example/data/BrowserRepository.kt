@@ -16,6 +16,7 @@ class BrowserRepository(
     private val sitePermissionDao = database.sitePermissionDao()
     private val passwordDao = database.passwordDao()
     private val accountDao = database.accountDao()
+    private val securityAuditDao = database.securityAuditDao()
 
     val settings: Flow<BrowserSettings> = settingsStore.settingsFlow
     val bookmarks: Flow<List<BookmarkEntity>> = bookmarkDao.getAll()
@@ -28,6 +29,7 @@ class BrowserRepository(
     val sitePermissions: Flow<List<SitePermissionEntity>> = sitePermissionDao.getAll()
     val passwords: Flow<List<SavedPasswordEntity>> = passwordDao.getAll()
     val accounts: Flow<List<BrowserAccountEntity>> = accountDao.getAll()
+    val securityAudits: Flow<List<SecurityAuditEntity>> = securityAuditDao.getAll()
 
     suspend fun updateSettings(transform: (BrowserSettings) -> BrowserSettings) {
         settingsStore.update(transform)
@@ -158,4 +160,85 @@ class BrowserRepository(
     suspend fun addAccount(account: BrowserAccountEntity): Long = accountDao.insert(account)
     suspend fun updateAccount(account: BrowserAccountEntity) = accountDao.update(account)
     suspend fun deleteAccount(id: Long) = accountDao.deleteById(id)
+
+    suspend fun recordSecurityAudit(
+        url: String,
+        host: String,
+        title: String,
+        riskLevel: String,
+        summary: String,
+        reasons: List<String>,
+        sandboxActions: List<String>,
+        status: String
+    ): Long {
+        val existing = securityAuditDao.getByUrl(url)
+        val mergedActions = (existing?.sandboxActions.orEmpty().lines().filter { it.isNotBlank() } + sandboxActions)
+            .distinct()
+            .joinToString("\n")
+        val mergedReasons = (reasons.ifEmpty { existing?.reasons.orEmpty().lines().filter { it.isNotBlank() } })
+            .distinct()
+            .joinToString("\n")
+        return if (existing != null) {
+            securityAuditDao.update(
+                existing.copy(
+                    host = host.ifBlank { existing.host },
+                    title = title.ifBlank { existing.title },
+                    riskLevel = riskLevel.ifBlank { existing.riskLevel },
+                    summary = summary.ifBlank { existing.summary },
+                    reasons = mergedReasons,
+                    sandboxActions = mergedActions,
+                    status = status,
+                    timestamp = System.currentTimeMillis()
+                )
+            )
+            existing.id
+        } else {
+            securityAuditDao.insert(
+                SecurityAuditEntity(
+                    url = url,
+                    host = host,
+                    title = title,
+                    riskLevel = riskLevel,
+                    summary = summary,
+                    reasons = mergedReasons,
+                    sandboxActions = mergedActions,
+                    status = status,
+                    timestamp = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    suspend fun appendSandboxAction(url: String, host: String, action: String) {
+        val clean = action.trim()
+        if (clean.isBlank() || url.isBlank()) return
+        val existing = securityAuditDao.getByUrl(url)
+        if (existing != null) {
+            val updated = (existing.sandboxActions.lines().filter { it.isNotBlank() } + clean)
+                .distinct()
+                .take(40)
+                .joinToString("\n")
+            securityAuditDao.update(existing.copy(sandboxActions = updated, timestamp = System.currentTimeMillis()))
+        } else {
+            securityAuditDao.insert(
+                SecurityAuditEntity(
+                    url = url,
+                    host = host,
+                    riskLevel = "CAUTION",
+                    summary = "Sandboxed session telemetry recorded",
+                    reasons = "",
+                    sandboxActions = clean,
+                    status = "Sandboxed",
+                    timestamp = System.currentTimeMillis()
+                )
+            )
+        }
+    }
+
+    suspend fun updateAuditStatus(id: Long, status: String) {
+        securityAuditDao.updateStatus(id, status)
+    }
+
+    suspend fun deleteSecurityAudit(id: Long) = securityAuditDao.deleteById(id)
+    suspend fun clearAllSecurityAudits() = securityAuditDao.clearAll()
 }

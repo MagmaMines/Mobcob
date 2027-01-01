@@ -51,6 +51,9 @@ import com.example.ui.theme.Space
 import com.example.ui.theme.WarningAmber
 import com.example.ui.theme.contrastOn
 
+import androidx.compose.ui.platform.LocalContext
+import com.example.engine.GeckoEngineInfo
+
 @Composable
 fun DiagnosticsSheet(
     items: List<ApiDiagnosticItem>,
@@ -58,10 +61,11 @@ fun DiagnosticsSheet(
     onRefresh: () -> Unit,
     onDismiss: () -> Unit,
     report: WebApiDiagnosticsReport = WebApiDiagnosticsReport(apiItems = items),
-    isGeckoEngine: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     BackHandler(onBack = onDismiss)
+    val context = LocalContext.current
+    val engineSnap = remember(context) { GeckoEngineInfo.snapshot(context) }
 
     var selectedTab by remember { mutableIntStateOf(0) } // 0 = Web APIs, 1 = Window (1k+)
     var search by remember { mutableStateOf("") }
@@ -73,6 +77,7 @@ fun DiagnosticsSheet(
 
     val apiCategories = remember(apiList) { listOf("All") + apiList.map { it.category }.distinct().sorted() }
     val winCategories = remember(report.windowInterfaces) { listOf("All") + report.windowInterfaces.map { it.category }.distinct().sorted() }
+    val engineLiveCount = remember(engineSnap) { engineSnap.capabilities.count { it.supported } }
 
     val filteredApis = remember(apiList, search, selectedCategory) {
         val q = search.trim().lowercase()
@@ -86,6 +91,14 @@ fun DiagnosticsSheet(
         report.windowInterfaces.filter { entry ->
             (selectedCategory == "All" || entry.category == selectedCategory) &&
                 (q.isEmpty() || entry.name.lowercase().contains(q) || entry.category.lowercase().contains(q) || entry.kind.lowercase().contains(q))
+        }
+    }
+    val filteredEngineCaps = remember(engineSnap, search) {
+        val q = search.trim().lowercase()
+        engineSnap.capabilities.filter { cap ->
+            q.isEmpty() || cap.label.lowercase().contains(q) ||
+                cap.detail.lowercase().contains(q) ||
+                cap.featureId.lowercase().contains(q)
         }
     }
 
@@ -119,20 +132,12 @@ fun DiagnosticsSheet(
                                 color = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                             Text(
-                                text = if (isGeckoEngine) {
-                                    "$totalWindow window APIs · Real Firefox GeckoView 144 (zero stubs)"
-                                } else {
-                                    "$totalWindow window APIs · Real Chromium WebView (zero stubs)"
-                                },
+                                text = "$totalWindow window APIs · Mozilla GeckoView ${engineSnap.versionName}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                             )
                             Text(
-                                text = if (isGeckoEngine) {
-                                    "Native SharedArrayBuffer, COOP/COEP & Service Workers"
-                                } else {
-                                    "SharedArrayBuffer & WebUSB/BT are gated by Android WebView (#40914606)"
-                                },
+                                text = "Fission Isolation ${if (engineSnap.fissionEnabled) "On" else "Off"} · Containers ${if (engineSnap.multiContainerSupported) "On" else "Off"} · Safe Browsing ${if (engineSnap.safeBrowsingSupported) "On" else "Off"} · DoH ${if (engineSnap.dohSupported) "On" else "Off"}",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.72f)
                             )
@@ -149,7 +154,7 @@ fun DiagnosticsSheet(
                 }
             }
 
-            // Tab toggle: Web APIs (155+) vs window (1,000+)
+            // Tab toggle: Web APIs / Window (1,000+) / Mozilla GeckoView Engine
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -158,7 +163,8 @@ fun DiagnosticsSheet(
             ) {
                 val tabs = listOf(
                     Triple(0, "APIs (${apiList.size})", Icons.Outlined.Terminal),
-                    Triple(1, "Window ($totalWindow)", Icons.Outlined.Code)
+                    Triple(1, "Window ($totalWindow)", Icons.Outlined.Code),
+                    Triple(2, "Engine ($engineLiveCount/${engineSnap.capabilities.size})", Icons.Outlined.CheckCircle)
                 )
                 tabs.forEach { (idx, label, icon) ->
                     val active = selectedTab == idx
@@ -199,33 +205,39 @@ fun DiagnosticsSheet(
                 GlassSearchPill(
                     value = search,
                     onValueChange = { search = it },
-                    placeholder = if (selectedTab == 0) "Filter APIs (WebRTC, GPU, Fetch…)" else "Filter 1,000+ window objects…"
+                    placeholder = when (selectedTab) {
+                        0 -> "Filter APIs (WebRTC, GPU, Fetch…)"
+                        1 -> "Filter 1,000+ window objects…"
+                        else -> "Filter GeckoView engine features…"
+                    }
                 )
             }
 
-            // Category filter pills
-            val activeCats = if (selectedTab == 0) apiCategories else winCategories
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = Space.md, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                activeCats.forEach { cat ->
-                    val selected = selectedCategory == cat
-                    val bg = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow
-                    val fg = if (selected) contrastOn(bg) else MaterialTheme.colorScheme.onSurfaceVariant
-                    Surface(
-                        shape = RoundedCornerShape(99.dp),
-                        color = bg,
-                        modifier = Modifier
-                            .height(32.dp)
-                            .clip(RoundedCornerShape(99.dp))
-                            .bouncePress(pressedScale = 0.94f) { selectedCategory = cat }
-                    ) {
-                        Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
-                            Text(cat, style = MaterialTheme.typography.labelSmall, color = fg, maxLines = 1)
+            // Category filter pills (shown on Web APIs & Window tabs)
+            if (selectedTab != 2) {
+                val activeCats = if (selectedTab == 0) apiCategories else winCategories
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(horizontal = Space.md, vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    activeCats.forEach { cat ->
+                        val selected = selectedCategory == cat
+                        val bg = if (selected) MaterialTheme.colorScheme.secondaryContainer else MaterialTheme.colorScheme.surfaceContainerLow
+                        val fg = if (selected) contrastOn(bg) else MaterialTheme.colorScheme.onSurfaceVariant
+                        Surface(
+                            shape = RoundedCornerShape(99.dp),
+                            color = bg,
+                            modifier = Modifier
+                                .height(32.dp)
+                                .clip(RoundedCornerShape(99.dp))
+                                .bouncePress(pressedScale = 0.94f) { selectedCategory = cat }
+                        ) {
+                            Box(modifier = Modifier.padding(horizontal = 12.dp), contentAlignment = Alignment.Center) {
+                                Text(cat, style = MaterialTheme.typography.labelSmall, color = fg, maxLines = 1)
+                            }
                         }
                     }
                 }
@@ -289,7 +301,7 @@ fun DiagnosticsSheet(
                         }
                     }
                 }
-            } else {
+            } else if (selectedTab == 1) {
                 LazyColumn(
                     modifier = Modifier.fillMaxSize(),
                     contentPadding = PaddingValues(horizontal = Space.md, vertical = Space.sm),
@@ -334,6 +346,88 @@ fun DiagnosticsSheet(
                                     style = MaterialTheme.typography.labelSmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = Space.md, vertical = Space.sm),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    item(key = "sab_explainer") {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                        ) {
+                            Column(
+                                modifier = Modifier.padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = "Native Cross-Origin Isolation with GeckoView Fission",
+                                    style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
+                                    color = MaterialTheme.colorScheme.onSurface
+                                )
+                                Text(
+                                    text = "Mobcob runs on the bundled Mozilla GeckoView engine with Fission Site Isolation enabled (process-per-origin). COOP/COEP headers, SharedArrayBuffer, Atomics, Service Workers, WebAssembly Threads, and WebContainers work natively without relying on Android System WebView.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                    }
+                    items(filteredEngineCaps, key = { it.featureId }) { cap ->
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surface,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = if (cap.supported) Icons.Outlined.CheckCircle else Icons.Outlined.Info,
+                                    contentDescription = if (cap.supported) "Active" else "Unavailable",
+                                    tint = if (cap.supported) SecureGreen else WarningAmber,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = cap.label,
+                                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = cap.detail.ifBlank { cap.featureId },
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        maxLines = 2
+                                    )
+                                }
+                                Text(
+                                    text = if (cap.supported) "ON" else "OS",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (cap.supported) SecureGreen else WarningAmber,
+                                    modifier = Modifier
+                                        .background(
+                                            (if (cap.supported) SecureGreen else WarningAmber).copy(alpha = 0.12f),
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .padding(horizontal = 8.dp, vertical = 3.dp)
                                 )
                             }
                         }

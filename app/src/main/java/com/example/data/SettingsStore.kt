@@ -8,6 +8,7 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
@@ -80,6 +81,23 @@ class SettingsStore(private val context: Context) {
         val PER_TAB_RAM_LIMIT_MB = intPreferencesKey("per_tab_ram_limit_mb")
         val BATTERY_SAVER_MODE = stringPreferencesKey("battery_saver_mode")
         val BROWSER_ENGINE = stringPreferencesKey("browser_engine")
+        val DOH_ENABLED = booleanPreferencesKey("doh_enabled")
+        val DOH_PROVIDER_URL = stringPreferencesKey("doh_provider_url")
+        val FINGERPRINT_SHIELD = booleanPreferencesKey("fingerprint_shield")
+        val BLOCK_WIFI_CONNECTION_API = booleanPreferencesKey("block_wifi_connection_api")
+        val AUTO_SANDBOX_SUSPICIOUS = booleanPreferencesKey("auto_sandbox_suspicious_urls")
+        val ASK_BEFORE_UNSAFE_URL = booleanPreferencesKey("ask_before_unsafe_url")
+        val CROSS_ORIGIN_ISOLATED_ORIGINS = stringSetPreferencesKey("cross_origin_isolated_origins")
+        val PRIVACY_PRESET = stringPreferencesKey("privacy_preset")
+        val STRIP_TRACKING_ON_NAV = booleanPreferencesKey("strip_tracking_on_navigate")
+        val TRIM_REFERRER_HEADER = booleanPreferencesKey("trim_referrer_header")
+        val FARBLING_ENABLED = booleanPreferencesKey("farbling_enabled")
+        val BLOCK_HARDWARE_APIS = booleanPreferencesKey("block_hardware_apis")
+        val LETTERBOXING_ENABLED = booleanPreferencesKey("letterboxing_enabled")
+        val BLOCK_LOCAL_NETWORK = booleanPreferencesKey("block_local_network_access")
+        val CUSTOM_PROXY_RULE = stringPreferencesKey("custom_proxy_rule")
+        val BLOCK_PRIVATE_SCREENSHOTS = booleanPreferencesKey("block_private_screenshots")
+        val BOUNCE_TRACKING_MITIGATION = booleanPreferencesKey("bounce_tracking_mitigation")
     }
 
     private fun readSettings(prefs: Preferences): BrowserSettings = BrowserSettings(
@@ -153,7 +171,27 @@ class SettingsStore(private val context: Context) {
         wallpaperAppWideEnabled = prefs[Keys.WALLPAPER_APP_WIDE] ?: false,
         perTabRamLimitMb = (prefs[Keys.PER_TAB_RAM_LIMIT_MB] ?: 3072).coerceIn(512, 4096),
         batterySaverMode = prefs[Keys.BATTERY_SAVER_MODE] ?: BatterySaverMode.AUTO.id,
-        browserEngine = prefs[Keys.BROWSER_ENGINE] ?: BrowserEngine.GECKOVIEW.id
+        browserEngine = BrowserEngine.CHROMIUM.id,
+        dohEnabled = prefs[Keys.DOH_ENABLED] ?: true,
+        dohProviderUrl = prefs[Keys.DOH_PROVIDER_URL] ?: "https://mozilla.cloudflare-dns.com/dns-query",
+        fingerprintShield = prefs[Keys.FINGERPRINT_SHIELD] ?: true,
+        blockWifiConnectionApi = prefs[Keys.BLOCK_WIFI_CONNECTION_API] ?: true,
+        autoSandboxSuspiciousUrls = prefs[Keys.AUTO_SANDBOX_SUSPICIOUS] ?: true,
+        askBeforeUnsafeUrl = prefs[Keys.ASK_BEFORE_UNSAFE_URL] ?: true,
+        crossOriginIsolatedOrigins = prefs[Keys.CROSS_ORIGIN_ISOLATED_ORIGINS]
+            ?.filter { it.isNotBlank() && it != "*" }
+            ?.toSet()
+            ?: emptySet(),
+        privacyPreset = prefs[Keys.PRIVACY_PRESET] ?: PrivacyPreset.STANDARD.id,
+        stripTrackingOnNavigate = prefs[Keys.STRIP_TRACKING_ON_NAV] ?: true,
+        trimReferrerHeader = prefs[Keys.TRIM_REFERRER_HEADER] ?: true,
+        farblingEnabled = prefs[Keys.FARBLING_ENABLED] ?: false,
+        blockHardwareApis = prefs[Keys.BLOCK_HARDWARE_APIS] ?: false,
+        letterboxingEnabled = prefs[Keys.LETTERBOXING_ENABLED] ?: false,
+        blockLocalNetworkAccess = prefs[Keys.BLOCK_LOCAL_NETWORK] ?: true,
+        customProxyRule = prefs[Keys.CUSTOM_PROXY_RULE].orEmpty().trim(),
+        blockPrivateScreenshots = prefs[Keys.BLOCK_PRIVATE_SCREENSHOTS] ?: true,
+        bounceTrackingMitigation = prefs[Keys.BOUNCE_TRACKING_MITIGATION] ?: true
     )
 
     val settingsFlow: Flow<BrowserSettings> = context.mobcobDataStore.data.map { readSettings(it) }
@@ -222,6 +260,25 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.PER_TAB_RAM_LIMIT_MB] = next.perTabRamLimitMb.coerceIn(512, 4096)
             prefs[Keys.BATTERY_SAVER_MODE] = next.batterySaverMode
             prefs[Keys.BROWSER_ENGINE] = next.browserEngine
+            prefs[Keys.DOH_ENABLED] = next.dohEnabled
+            prefs[Keys.DOH_PROVIDER_URL] = next.dohProviderUrl
+            prefs[Keys.FINGERPRINT_SHIELD] = next.fingerprintShield
+            prefs[Keys.BLOCK_WIFI_CONNECTION_API] = next.blockWifiConnectionApi
+            prefs[Keys.AUTO_SANDBOX_SUSPICIOUS] = next.autoSandboxSuspiciousUrls
+            prefs[Keys.ASK_BEFORE_UNSAFE_URL] = next.askBeforeUnsafeUrl
+            prefs[Keys.CROSS_ORIGIN_ISOLATED_ORIGINS] = next.crossOriginIsolatedOrigins
+                .filter { it.isNotBlank() && it != "*" }
+                .toSet()
+            prefs[Keys.PRIVACY_PRESET] = next.privacyPreset
+            prefs[Keys.STRIP_TRACKING_ON_NAV] = next.stripTrackingOnNavigate
+            prefs[Keys.TRIM_REFERRER_HEADER] = next.trimReferrerHeader
+            prefs[Keys.FARBLING_ENABLED] = next.farblingEnabled
+            prefs[Keys.BLOCK_HARDWARE_APIS] = next.blockHardwareApis
+            prefs[Keys.LETTERBOXING_ENABLED] = next.letterboxingEnabled
+            prefs[Keys.BLOCK_LOCAL_NETWORK] = next.blockLocalNetworkAccess
+            prefs[Keys.CUSTOM_PROXY_RULE] = next.customProxyRule.trim()
+            prefs[Keys.BLOCK_PRIVATE_SCREENSHOTS] = next.blockPrivateScreenshots
+            prefs[Keys.BOUNCE_TRACKING_MITIGATION] = next.bounceTrackingMitigation
         }
     }
 }

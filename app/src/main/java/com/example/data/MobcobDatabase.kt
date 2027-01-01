@@ -156,6 +156,30 @@ interface AccountDao {
     suspend fun count(): Int
 }
 
+@Dao
+interface SecurityAuditDao {
+    @Query("SELECT * FROM security_audits ORDER BY timestamp DESC LIMIT 500")
+    fun getAll(): Flow<List<SecurityAuditEntity>>
+
+    @Query("SELECT * FROM security_audits WHERE url = :url ORDER BY timestamp DESC LIMIT 1")
+    suspend fun getByUrl(url: String): SecurityAuditEntity?
+
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insert(audit: SecurityAuditEntity): Long
+
+    @Update
+    suspend fun update(audit: SecurityAuditEntity)
+
+    @Query("UPDATE security_audits SET status = :status WHERE id = :id")
+    suspend fun updateStatus(id: Long, status: String)
+
+    @Query("DELETE FROM security_audits WHERE id = :id")
+    suspend fun deleteById(id: Long)
+
+    @Query("DELETE FROM security_audits")
+    suspend fun clearAll()
+}
+
 @Database(
     entities = [
         BookmarkEntity::class,
@@ -164,9 +188,10 @@ interface AccountDao {
         OfflineArchiveEntity::class,
         SitePermissionEntity::class,
         SavedPasswordEntity::class,
-        BrowserAccountEntity::class
+        BrowserAccountEntity::class,
+        SecurityAuditEntity::class
     ],
-    version = 4,
+    version = 5,
     exportSchema = false
 )
 abstract class MobcobDatabase : RoomDatabase() {
@@ -177,6 +202,7 @@ abstract class MobcobDatabase : RoomDatabase() {
     abstract fun sitePermissionDao(): SitePermissionDao
     abstract fun passwordDao(): PasswordDao
     abstract fun accountDao(): AccountDao
+    abstract fun securityAuditDao(): SecurityAuditDao
 
     companion object {
         @Volatile
@@ -194,6 +220,27 @@ abstract class MobcobDatabase : RoomDatabase() {
             }
         }
 
+        private val MIGRATION_4_5 = object : androidx.room.migration.Migration(4, 5) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS security_audits (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        url TEXT NOT NULL,
+                        host TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        riskLevel TEXT NOT NULL,
+                        summary TEXT NOT NULL,
+                        reasons TEXT NOT NULL,
+                        sandboxActions TEXT NOT NULL,
+                        status TEXT NOT NULL,
+                        timestamp INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+            }
+        }
+
         fun getInstance(context: Context): MobcobDatabase {
             return INSTANCE ?: synchronized(this) {
                 val instance = Room.databaseBuilder(
@@ -201,7 +248,7 @@ abstract class MobcobDatabase : RoomDatabase() {
                     MobcobDatabase::class.java,
                     "mobcob_browser.db"
                 )
-                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4)
+                    .addMigrations(MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
                     .fallbackToDestructiveMigration(true)
                     .addCallback(object : Callback() {
                         override fun onCreate(db: SupportSQLiteDatabase) {

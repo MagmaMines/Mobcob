@@ -189,7 +189,8 @@ fun BrowserAddressBar(
     tabCount: Int,
     modifier: Modifier = Modifier,
     onSwipeTab: (Int) -> Unit = {},
-    onToggleMute: () -> Unit = {}
+    onToggleMute: () -> Unit = {},
+    onHome: () -> Unit = {}
 ) {
     val isHome = tab.url == MOBCOB_HOME_URL
     val isSecure = UrlHelper.isSecureUrl(tab.url)
@@ -230,23 +231,30 @@ fun BrowserAddressBar(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(if (isUltraNarrow) 0.dp else 2.dp)
                 ) {
-                    if (showCompactNavIcons && !isUltraNarrow) {
-                        SpringIconButton(
-                            onClick = onBack,
-                            enabled = tab.canGoBack || !isHome,
-                            kickTranslationX = -8f,
-                            modifier = Modifier.testTag("top_back_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.action_back), modifier = Modifier.size(19.dp))
+                    if (showCompactNavIcons) {
+                        if (!isUltraNarrow) {
+                            SpringIconButton(
+                                onClick = onBack,
+                                enabled = tab.canGoBack || !isHome,
+                                kickTranslationX = -8f,
+                                modifier = Modifier.testTag("top_back_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = stringResource(R.string.action_back), modifier = Modifier.size(19.dp))
+                            }
+                            SpringIconButton(
+                                onClick = onForward,
+                                enabled = tab.canGoForward,
+                                kickTranslationX = 8f,
+                                modifier = Modifier.testTag("top_forward_button")
+                            ) {
+                                Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = stringResource(R.string.action_forward), modifier = Modifier.size(19.dp))
+                            }
                         }
-                        SpringIconButton(
-                            onClick = onForward,
-                            enabled = tab.canGoForward,
-                            kickTranslationX = 8f,
-                            modifier = Modifier.testTag("top_forward_button")
-                        ) {
-                            Icon(Icons.AutoMirrored.Rounded.ArrowForward, contentDescription = stringResource(R.string.action_forward), modifier = Modifier.size(19.dp))
-                        }
+                        AnimatedHomeButton(
+                            isHome = isHome,
+                            onClick = onHome,
+                            modifier = Modifier.testTag("top_home_button")
+                        )
                     }
 
                     // Sleek mobile Omnibox Pill — swipe left/right to switch tabs instantly, spring press feedback
@@ -364,6 +372,33 @@ fun BrowserAddressBar(
                                 modifier = Modifier.weight(1f)
                             )
 
+                            if (tab.isSandboxed) {
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(3.dp),
+                                    modifier = Modifier
+                                        .padding(end = 3.dp)
+                                        .minimumInteractiveComponentSize()
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .background(Color(0xFFD97706))
+                                        .bouncePress(pressedScale = 0.88f, enableHaptic = true, onClick = onSiteInfoClick)
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                        .testTag("omnibox_sandbox_badge")
+                                ) {
+                                    Icon(
+                                        Icons.Rounded.Shield,
+                                        contentDescription = "Sandboxed session",
+                                        tint = Color.White,
+                                        modifier = Modifier.size(11.dp)
+                                    )
+                                    Text(
+                                        text = "Sandbox",
+                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                        color = Color.White
+                                    )
+                                }
+                            }
+
                             if (tab.blockedCount > 0) {
                                 val badgeAccent = if (tab.isPrivate) PrivateAccent else SecureGreen
                                 Row(
@@ -373,20 +408,20 @@ fun BrowserAddressBar(
                                         .padding(end = 3.dp)
                                         .minimumInteractiveComponentSize()
                                         .clip(RoundedCornerShape(99.dp))
-                                        .background(badgeAccent.copy(alpha = 0.16f))
+                                        .background(badgeAccent)
                                         .bouncePress(pressedScale = 0.86f, enableHaptic = true, onClick = onSiteInfoClick)
-                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
                                 ) {
                                     Icon(
                                         Icons.Rounded.Shield,
                                         contentDescription = "Blocked ads and trackers",
-                                        tint = badgeAccent,
+                                        tint = Color.White,
                                         modifier = Modifier.size(11.dp)
                                     )
                                     Text(
                                         text = tab.blockedCount.toString(),
                                         style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = badgeAccent
+                                        color = Color.White
                                     )
                                 }
                             }

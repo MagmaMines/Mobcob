@@ -1,0 +1,26 @@
+{
+  "manifest_version": 2,
+  "name": "Mobcob Browser Bridge",
+  "version": "1.0.0",
+  "description": "Internal GeckoView bridge for Mobcob DevTools, Reader Mode, media controls, and optional privacy shields.",
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "mobcob@fonspublicus.org"
+    }
+  },
+  "permissions": [
+    "nativeMessaging",
+    "nativeMessagingFromContent",
+    "geckoViewAddons",
+    "<all_urls>"
+  ],
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "run_at": "document_start",
+      "all_frames": false,
+      "match_about_blank": true
+    }
+  ]
+}

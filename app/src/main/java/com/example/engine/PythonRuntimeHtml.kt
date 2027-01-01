@@ -89,8 +89,12 @@ Tap Run to execute code. First launch downloads Pyodide packages and caches them
     let loadedPkgs = new Set();
 
     function notify(type, payload) {
+      const val = String(payload ?? '');
+      try {
+        window.dispatchEvent(new CustomEvent('mobcob-py-event', { detail: { type: String(type), payload: val } }));
+      } catch (_) {}
       if (window.MobcobPyBridge && typeof window.MobcobPyBridge.onEvent === 'function') {
-        window.MobcobPyBridge.onEvent(type, String(payload ?? ''));
+        window.MobcobPyBridge.onEvent(type, val);
       }
     }
 
