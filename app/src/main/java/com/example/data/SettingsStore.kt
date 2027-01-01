@@ -163,7 +163,7 @@ class SettingsStore(private val context: Context) {
         oledDarkMode = prefs[Keys.OLED_DARK_MODE] ?: false,
         grayscaleMode = prefs[Keys.GRAYSCALE_MODE] ?: false,
         safetyAlertsEnabled = prefs[Keys.SAFETY_ALERTS_ENABLED] ?: false,
-        openLinksInApps = prefs[Keys.OPEN_LINKS_IN_APPS] ?: true,
+        openLinksInApps = prefs[Keys.OPEN_LINKS_IN_APPS] ?: false,
         wallpaperGradientStartHex = prefs[Keys.WALLPAPER_GRADIENT_START] ?: 0xFF1D4ED8L,
         wallpaperGradientEndHex = prefs[Keys.WALLPAPER_GRADIENT_END] ?: 0xFF06B6D4L,
         wallpaperGradientAngle = prefs[Keys.WALLPAPER_GRADIENT_ANGLE] ?: 135f,

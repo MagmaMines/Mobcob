@@ -81,8 +81,8 @@ enum class BatterySaverMode(val id: String, val label: String) {
 enum class BrowserEngine(val id: String, val label: String, val description: String) {
     CHROMIUM(
         "CHROMIUM",
-        "Chromium (AndroidX WebKit)",
-        "Official Blink/V8 engine · Multi-Profile, Safe Browsing, Service Workers & live security updates"
+        "Mozilla GeckoView",
+        "Bundled Gecko/SpiderMonkey engine · Fission Site Isolation, Safe Browsing, Service Workers & native SharedArrayBuffer"
     )
 }
 
@@ -380,7 +380,7 @@ data class BrowserSettings(
     val oledDarkMode: Boolean = false,
     val grayscaleMode: Boolean = false,
     val safetyAlertsEnabled: Boolean = false,
-    val openLinksInApps: Boolean = true,
+    val openLinksInApps: Boolean = false,
     val perTabRamLimitMb: Int = 3072,
     val batterySaverMode: String = BatterySaverMode.AUTO.id,
     val browserEngine: String = BrowserEngine.CHROMIUM.id,

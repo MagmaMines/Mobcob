@@ -1,7 +1,10 @@
 package com.example.engine
 
+import android.app.Application
 import android.content.Context
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import com.example.data.BrowserSettings
 import com.example.data.PrivacyPreset
@@ -42,13 +45,21 @@ object GeckoEngineInfo {
     private var bridgeExtension: WebExtension? = null
 
     private val extensionInstalling = AtomicBoolean(false)
+    private val extensionFailed = AtomicBoolean(false)
     private val extensionListeners = CopyOnWriteArrayList<(WebExtension) -> Unit>()
+    private val mainHandler = Handler(Looper.getMainLooper())
 
     @Volatile
     private var lastAppliedProxy: String? = null
 
     @Volatile
     private var lastSettingsKey: String? = null
+
+    fun isMainProcess(context: Context): Boolean {
+        return runCatching {
+            Application.getProcessName() == context.packageName
+        }.getOrDefault(true)
+    }
 
     data class EngineCapability(
         val featureId: String,
@@ -95,6 +106,9 @@ object GeckoEngineInfo {
     fun ensureRuntime(context: Context, initialSettings: BrowserSettings = BrowserSettings()): GeckoRuntime {
         runtime?.let { return it }
         val appCtx = context.applicationContext
+        check(isMainProcess(appCtx)) {
+            "GeckoRuntime must only be created in the main application process"
+        }
         val cb = buildContentBlockingSettings(initialSettings)
         val settingsBuilder = GeckoRuntimeSettings.Builder()
             .javaScriptEnabled(initialSettings.javaScriptEnabled)
@@ -115,7 +129,7 @@ object GeckoEngineInfo {
             .setLnaBlockTrackers(true)
             .aboutConfigEnabled(true)
             .extensionsWebAPIEnabled(true)
-            .extensionsProcessEnabled(true)
+            .extensionsProcessEnabled(false)
             .webManifest(true)
             .webFontsEnabled(true)
             .consoleOutput(true)
@@ -130,17 +144,19 @@ object GeckoEngineInfo {
             .enterpriseRootsEnabled(true)
 
         val created = GeckoRuntime.create(appCtx, settingsBuilder.build())
-        created.settings.setWebContentIsolationStrategy(GeckoRuntimeSettings.STRATEGY_ISOLATE_EVERYTHING)
-        created.settings.setCookieBehaviorOptInPartitioning(true)
-        created.settings.setCookieBehaviorOptInPartitioningPBM(true)
-        created.settings.setFingerprintingProtection(
-            initialSettings.fingerprintShield || initialSettings.farblingEnabled
-        )
-        created.settings.setFingerprintingProtectionPrivateBrowsing(true)
-        created.settings.setBaselineFingerprintingProtection(true)
+        runCatching {
+            created.settings.setWebContentIsolationStrategy(GeckoRuntimeSettings.STRATEGY_ISOLATE_HIGH_VALUE)
+            created.settings.setCookieBehaviorOptInPartitioning(true)
+            created.settings.setCookieBehaviorOptInPartitioningPBM(true)
+            created.settings.setFingerprintingProtection(initialSettings.farblingEnabled)
+            created.settings.setFingerprintingProtectionPrivateBrowsing(true)
+            created.settings.setBaselineFingerprintingProtection(true)
+        }.onFailure { err ->
+            Log.w(TAG, "Deferred GeckoRuntimeSettings init: ${err.message}")
+        }
         runtime = created
-        applySettings(initialSettings)
         ensureBridgeExtension(created)
+        mainHandler.post { applySettings(initialSettings) }
         return created
     }
 
@@ -154,12 +170,13 @@ object GeckoEngineInfo {
             listener(existing)
             return
         }
+        if (extensionFailed.get()) return
         extensionListeners.add(listener)
         runtime?.let { ensureBridgeExtension(it) }
     }
 
     private fun ensureBridgeExtension(rt: GeckoRuntime) {
-        if (bridgeExtension != null) return
+        if (bridgeExtension != null || extensionFailed.get()) return
         if (!extensionInstalling.compareAndSet(false, true)) return
         rt.webExtensionController
             .ensureBuiltIn(EXTENSION_URI, EXTENSION_ID)
@@ -190,6 +207,8 @@ object GeckoEngineInfo {
             }
             .exceptionally { err ->
                 extensionInstalling.set(false)
+                extensionFailed.set(true)
+                extensionListeners.clear()
                 Log.w(TAG, "Built-in bridge extension failed to load: ${err?.message}")
                 GeckoResult.fromValue(null)
             }
@@ -275,14 +294,14 @@ object GeckoEngineInfo {
             s.setLnaEnabled(true)
             s.setLnaBlocking(cfg.blockLocalNetworkAccess)
             s.setLnaBlockTrackers(true)
-            s.setFingerprintingProtection(cfg.fingerprintShield || cfg.farblingEnabled)
+            s.setFingerprintingProtection(cfg.farblingEnabled)
             s.setBaselineFingerprintingProtection(true)
             s.setFontSizeFactor(cfg.textZoomPercent.coerceIn(75, 160) / 100f)
             s.setPreferredColorScheme(
                 if (cfg.algorithmDarkening) GeckoRuntimeSettings.COLOR_SCHEME_DARK
                 else GeckoRuntimeSettings.COLOR_SCHEME_SYSTEM
             )
-            s.setWebContentIsolationStrategy(GeckoRuntimeSettings.STRATEGY_ISOLATE_EVERYTHING)
+            s.setWebContentIsolationStrategy(GeckoRuntimeSettings.STRATEGY_ISOLATE_HIGH_VALUE)
 
             val strict = cfg.privacyPreset == PrivacyPreset.STRICT.id ||
                 cfg.privacyPreset == PrivacyPreset.LOCKDOWN.id
@@ -319,23 +338,26 @@ object GeckoEngineInfo {
             Log.w(TAG, "Failed updating GeckoRuntimeSettings: ${err.message}")
         }
 
-        // Apply additional native Gecko preferences
-        runCatching {
-            GeckoPreferenceController.setGeckoPref("privacy.donottrackheader.enabled", cfg.doNotTrack, PREF_BRANCH_USER)
-            GeckoPreferenceController.setGeckoPref(
-                "privacy.resistFingerprinting.letterboxing",
-                cfg.letterboxingEnabled,
-                PREF_BRANCH_USER
-            )
-            GeckoPreferenceController.setGeckoPref(
-                "media.autoplay.default",
-                if (cfg.blockAutoplay) 5 else 0,
-                PREF_BRANCH_USER
-            )
-            GeckoPreferenceController.setGeckoPref("dom.ipc.processCount", 4, PREF_BRANCH_USER)
+        // Apply additional native Gecko preferences on the main thread safely
+        mainHandler.post {
+            runCatching {
+                GeckoPreferenceController.setGeckoPref("javascript.options.shared_memory", true, PREF_BRANCH_USER)
+                GeckoPreferenceController.setGeckoPref("privacy.donottrackheader.enabled", cfg.doNotTrack, PREF_BRANCH_USER)
+                GeckoPreferenceController.setGeckoPref(
+                    "privacy.resistFingerprinting.letterboxing",
+                    cfg.letterboxingEnabled,
+                    PREF_BRANCH_USER
+                )
+                GeckoPreferenceController.setGeckoPref(
+                    "media.autoplay.default",
+                    if (cfg.blockAutoplay) 5 else 0,
+                    PREF_BRANCH_USER
+                )
+            }.onFailure { err ->
+                Log.w(TAG, "Failed applying Gecko prefs: ${err.message}")
+            }
+            applyProxyOverride(cfg.customProxyRule)
         }
-
-        applyProxyOverride(cfg.customProxyRule)
     }
 
     fun applyProxyOverride(proxyRule: String) {
@@ -430,7 +452,7 @@ object GeckoEngineInfo {
                 featureId = "fission_site_isolation",
                 label = "Fission Site Isolation",
                 supported = true,
-                detail = "Process-per-origin isolation (STRATEGY_ISOLATE_EVERYTHING) active natively."
+                detail = "Cross-origin & high-value process isolation (STRATEGY_ISOLATE_HIGH_VALUE) active natively for Android stability."
             ),
             EngineCapability(
                 featureId = "cross_origin_isolation_coop_coep",

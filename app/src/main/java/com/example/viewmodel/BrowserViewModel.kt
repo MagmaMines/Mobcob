@@ -1363,7 +1363,10 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         }
         _activeOverlay.value = ActiveOverlay.None
         GeckoSessionFactory.setTabPageUrl(targetTabId, url)
-        webViewPool.get(targetTabId)?.session?.loadUri(url)
+        webViewPool.get(targetTabId)?.let { entry ->
+            entry.lastRequestedUrl = url
+            entry.session.loadUri(url)
+        }
     }
 
     fun loadUrlInTabSandbox(
@@ -1869,6 +1872,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     errorState = it.errorState.copy(isRetrying = true)
                 )
             }
+            entry.lastRequestedUrl = targetUrl
             entry.session.loadUri(targetUrl)
             return
         }
@@ -1881,6 +1885,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             updateTab(tab.id) { it.copy(errorState = PageErrorState()) }
             val cur = entry.currentUrl
             if (cur.startsWith("about:neterror", ignoreCase = true)) {
+                entry.lastRequestedUrl = tab.url
                 entry.session.loadUri(tab.url)
             } else {
                 entry.session.reload()
@@ -2004,6 +2009,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     }
                     builder.build().toString()
                 }.getOrDefault(curUrl)
+                entry.lastRequestedUrl = cleaned
                 entry.session.loadUri(cleaned)
             } else {
                 entry.session.reload()

@@ -73,7 +73,6 @@ fun SiteInfoSheet(
     onSaveOffline: () -> Unit,
     onDismiss: () -> Unit,
     onToggleMute: () -> Unit = {},
-    onOpenInExternalBrowser: () -> Unit = {},
     onLeaveSandbox: () -> Unit = {},
     onSelectContainer: (com.example.data.TabContainer) -> Unit = {}
 ) {
@@ -369,48 +368,6 @@ fun SiteInfoSheet(
                                     )
                                 }
                             }
-                        }
-                    }
-                }
-            }
-
-            if (!isInternal) {
-                Surface(
-                    shape = RoundedCornerShape(14.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), RoundedCornerShape(14.dp))
-                        .clickable {
-                            onDismiss()
-                            onOpenInExternalBrowser()
-                        }
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = Space.md, vertical = 12.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(Space.sm)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Outlined.OpenInNew,
-                            contentDescription = "Open in external browser",
-                            tint = actionAccent,
-                            modifier = Modifier.size(20.dp)
-                        )
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = "Open in external browser",
-                                style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Text(
-                                text = "Open this page in another installed browser",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant
-                            )
                         }
                     }
                 }

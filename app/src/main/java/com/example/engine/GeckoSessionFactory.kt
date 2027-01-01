@@ -168,8 +168,36 @@ object GeckoSessionFactory {
         val evalSeq = AtomicInteger(1)
         val pendingEvals = ConcurrentHashMap<Int, (String) -> Unit>()
         val pendingBridgeMessages = java.util.Collections.synchronizedList(mutableListOf<JSONObject>())
+        @Volatile var lastRequestedUrl: String = ""
         @Volatile var isDestroyed: Boolean = false
         @Volatile var attachedViewRef: java.lang.ref.WeakReference<org.mozilla.geckoview.GeckoView>? = null
+    }
+
+    fun attachSessionSafely(
+        geckoView: org.mozilla.geckoview.GeckoView,
+        entry: GeckoTabEntry
+    ) {
+        if (entry.isDestroyed) return
+        val prevView = entry.attachedViewRef?.get()
+        if (prevView != null && prevView !== geckoView) {
+            runCatching {
+                if (prevView.session === entry.session) {
+                    prevView.releaseSession()
+                }
+            }
+        }
+        if (geckoView.session !== entry.session) {
+            runCatching { geckoView.releaseSession() }
+            runCatching {
+                if (!entry.session.isOpen) {
+                    GeckoEngineInfo.getRuntimeOrNull()?.let { rt -> entry.session.open(rt) }
+                }
+                geckoView.setSession(entry.session)
+            }.onFailure { err ->
+                Log.w(TAG, "Safe setSession skipped: ${err.message}")
+            }
+        }
+        entry.attachedViewRef = java.lang.ref.WeakReference(geckoView)
     }
 
     private fun resolveEffectiveJs(

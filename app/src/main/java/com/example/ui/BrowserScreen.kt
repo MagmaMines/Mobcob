@@ -679,6 +679,7 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                         val activeTabUrlState = rememberUpdatedState(activeTab.url)
                         val activeTabSandboxedState = rememberUpdatedState(activeTab.isSandboxed)
                         val activeTabContainerState = rememberUpdatedState(activeTab.containerId)
+                        val activeTabErrorKindState = rememberUpdatedState(activeTab.errorState.kind)
                         val liveWebViewPane = remember {
                             movableContentOf<Modifier> { webViewMod ->
                                 val tabId = activeTabIdState.value
@@ -687,6 +688,7 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                 val tabUrl = activeTabUrlState.value
                                 val tabSandboxed = activeTabSandboxedState.value
                                 val tabContainerId = activeTabContainerState.value
+                                val tabErrorKind = activeTabErrorKindState.value
                                 key(tabId, tabSandboxed, tabContainerId) {
                                     val entry = remember(tabId, tabPrivate, tabSandboxed, tabContainerId) {
                                         viewModel.webViewPool.getOrCreate(
@@ -707,11 +709,16 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                                     ViewGroup.LayoutParams.MATCH_PARENT
                                                 )
-                                                setSession(entry.session)
-                                                entry.attachedViewRef = java.lang.ref.WeakReference(this)
-                                                if (entry.currentUrl.isBlank() && tabUrl != MOBCOB_HOME_URL && tabUrl != MOBCOB_PYTHON_URL) {
+                                                com.example.engine.GeckoSessionFactory.attachSessionSafely(this, entry)
+                                                if (tabErrorKind == PageErrorKind.NONE &&
+                                                    entry.currentUrl.isBlank() &&
+                                                    entry.lastRequestedUrl != tabUrl &&
+                                                    tabUrl != MOBCOB_HOME_URL &&
+                                                    tabUrl != MOBCOB_PYTHON_URL
+                                                ) {
+                                                    entry.lastRequestedUrl = tabUrl
                                                     com.example.engine.GeckoSessionFactory.setTabPageUrl(tabId, tabUrl)
-                                                    entry.session.loadUri(tabUrl)
+                                                    runCatching { entry.session.loadUri(tabUrl) }
                                                 }
                                             }
                                         },
@@ -724,14 +731,16 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                                     ViewGroup.LayoutParams.MATCH_PARENT
                                                 )
                                             }
-                                            if (geckoView.session !== entry.session) {
-                                                runCatching { geckoView.releaseSession() }
-                                                geckoView.setSession(entry.session)
-                                            }
-                                            entry.attachedViewRef = java.lang.ref.WeakReference(geckoView)
-                                            if (entry.currentUrl.isBlank() && tabUrl != MOBCOB_HOME_URL && tabUrl != MOBCOB_PYTHON_URL) {
+                                            com.example.engine.GeckoSessionFactory.attachSessionSafely(geckoView, entry)
+                                            if (tabErrorKind == PageErrorKind.NONE &&
+                                                entry.currentUrl.isBlank() &&
+                                                entry.lastRequestedUrl != tabUrl &&
+                                                tabUrl != MOBCOB_HOME_URL &&
+                                                tabUrl != MOBCOB_PYTHON_URL
+                                            ) {
+                                                entry.lastRequestedUrl = tabUrl
                                                 com.example.engine.GeckoSessionFactory.setTabPageUrl(tabId, tabUrl)
-                                                entry.session.loadUri(tabUrl)
+                                                runCatching { entry.session.loadUri(tabUrl) }
                                             }
                                         },
                                         onRelease = { geckoView ->
@@ -1466,11 +1475,6 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                     onSaveOffline = viewModel::saveCurrentPageOffline,
                     onDismiss = viewModel::closeOverlay,
                     onToggleMute = viewModel::toggleActivePageMute,
-                    onOpenInExternalBrowser = {
-                        if (!ExternalAppRouter.openInExternalBrowser(context, activeTab.url)) {
-                            viewModel.emitSnackbar("No other browser installed to open this page")
-                        }
-                    },
                     onLeaveSandbox = viewModel::leaveSandboxOnActiveTab,
                     onSelectContainer = viewModel::setActiveTabContainer
                 )

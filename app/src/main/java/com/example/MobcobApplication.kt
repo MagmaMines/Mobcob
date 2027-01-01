@@ -16,6 +16,9 @@ class MobcobApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (!GeckoEngineInfo.isMainProcess(this)) {
+            return
+        }
         configureGeckoRuntime()
     }
 

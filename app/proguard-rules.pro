@@ -9,8 +9,11 @@
 -keep class org.mozilla.gecko.** { *; }
 -dontwarn org.mozilla.geckoview.**
 -dontwarn org.mozilla.gecko.**
+-keepclassmembers class * extends android.os.Binder {
+    public *;
+}
 
--keepattributes Signature,InnerClasses,EnclosingMethod
+-keepattributes *Annotation*,Signature,InnerClasses,EnclosingMethod
 -keepattributes SourceFile,LineNumberTable
 -keep class com.example.data.** { *; }
 -keep class * extends androidx.room.RoomDatabase { *; }
