@@ -55,6 +55,7 @@ import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Palette
 import androidx.compose.material.icons.outlined.PlayCircleOutline
 import androidx.compose.material.icons.outlined.Public
+import androidx.compose.material.icons.outlined.Science
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Shield
@@ -160,7 +161,10 @@ fun SettingsSheet(
     onOpenAuditInSandbox: (SecurityAuditEntity) -> Unit = {},
     onOpenAuditNormally: (SecurityAuditEntity) -> Unit = {},
     onDeleteAudit: (Long) -> Unit = {},
-    onClearAllAudits: () -> Unit = {}
+    onClearAllAudits: () -> Unit = {},
+    onAddCustomSandboxSite: (String) -> Unit = {},
+    onRemoveCustomSandboxSite: (String) -> Unit = {},
+    onEndSandboxSession: (String?) -> Unit = {}
 ) {
     BackHandler(onBack = onDismiss)
 
@@ -170,15 +174,16 @@ fun SettingsSheet(
     var selectedCategory by remember { mutableStateOf("All") }
     var settingsQuery by remember { mutableStateOf("") }
 
-    val categories = listOf("All", "Wallpaper", "Search", "Appearance", "Privacy", "Audit", "Speed", "DevTools", "About")
+    val categories = listOf("All", "Wallpaper", "Search", "Appearance", "Privacy", "Experimental", "Audit", "Speed", "DevTools", "About")
     val categoryKeywords = remember {
         mapOf(
             "Wallpaper" to "wallpaper video photo crop background autoplay theme",
             "Search" to "search engine duckduckgo google bing brave custom suggestions",
-            "Appearance" to "color palette theme dark light toolbar url bar density font zoom accent",
-            "Privacy" to "privacy security cookie https ad blocker tracker lock pin vault wipe history suspicious safety alert banner doh dns webrtc ip wifi fingerprint sandbox",
+            "Appearance" to "color palette theme dark light toolbar url bar density font zoom accent gradient search bar pull refresh",
+            "Privacy" to "privacy security cookie https ad blocker tracker lock pin vault wipe history suspicious safety alert banner doh dns webrtc ip wifi fingerprint sandbox screenshot",
+            "Experimental" to "experimental beta desktop mouse keyboard trackpad sandbox sites fake isolate end session",
             "Audit" to "audit sandbox suspicious malware blocked report clean log",
-            "Speed" to "speed worker pool lite data saver offline desktop notification open links in apps",
+            "Speed" to "speed worker pool lite data saver offline desktop notification open links in apps pull refresh",
             "DevTools" to "dev tools console dom storage oled black white grayscale monochrome",
             "About" to "about docs python api license credits fons publicus functions"
         )
@@ -688,6 +693,55 @@ fun SettingsSheet(
                                         onUpdateSettings { it.copy(algorithmDarkening = v) }
                                     }
 
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    SettingsSwitchRow(
+                                        Icons.Outlined.AutoAwesome,
+                                        Color(0xFF2563EB),
+                                        "Gradient-matched search bar",
+                                        "Default ON · 30% lighter tint matching your wallpaper gradient",
+                                        settings.searchBarGradientMatch
+                                    ) { v ->
+                                        onUpdateSettings { it.copy(searchBarGradientMatch = v) }
+                                    }
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Search Bar Color Override", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                                        if (settings.searchBarCustomColorHex != 0L) {
+                                            TextButton(onClick = { onUpdateSettings { it.copy(searchBarCustomColorHex = 0L) } }) { Text("Match Gradient") }
+                                        }
+                                    }
+                                    Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(Space.xs)) {
+                                        CURATED_ACCENT_COLORS.forEach { hex ->
+                                            val isSelected = settings.searchBarCustomColorHex == hex
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(48.dp)
+                                                    .clip(CircleShape)
+                                                    .bouncePress(pressedScale = 0.85f) { onUpdateSettings { it.copy(searchBarCustomColorHex = hex) } },
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(if (isSelected) 34.dp else 28.dp)
+                                                        .clip(CircleShape)
+                                                        .background(androidx.compose.ui.graphics.lerp(Color(hex), Color.White, 0.30f))
+                                                        .border(if (isSelected) 2.5.dp else 1.dp, MaterialTheme.colorScheme.onSurface.copy(alpha = if (isSelected) 1f else 0.25f), CircleShape),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    if (isSelected) Icon(Icons.Rounded.Check, contentDescription = null, tint = Color(0xFF0F172A), modifier = Modifier.size(15.dp))
+                                                }
+                                            }
+                                        }
+                                    }
+                                    SettingsSwitchRow(
+                                        Icons.Outlined.Speed,
+                                        Color(0xFF0F766E),
+                                        "Pull down to reload",
+                                        "Off by default so games (e.g. Subway Surfers) never reload while swiping",
+                                        settings.pullToRefreshEnabled
+                                    ) { v ->
+                                        onUpdateSettings { it.copy(pullToRefreshEnabled = v) }
+                                    }
+
                                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(Space.sm)) {
                                             IconBadge(Icons.Outlined.TextFields, Color(0xFF0F766E), badgeSize = 32.dp, iconSize = 17.dp)
@@ -977,6 +1031,92 @@ fun SettingsSheet(
                                             Icon(Icons.Outlined.DeleteOutline, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
                                             Spacer(modifier = Modifier.size(6.dp))
                                             Text("Clear data", color = Color.White, maxLines = 1)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Experimental (Beta) — OFF by default
+                        if (selectedCategory == "All" || selectedCategory == "Experimental") {
+                            StaggeredEntrance(3) {
+                                SettingsSectionCard(Icons.Outlined.Science, Color(0xFF7C3AED), "Experimental (Beta)") {
+                                    Text(
+                                        text = "Optional beta tools — off by default for maximum simplicity.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    SettingsSwitchRow(
+                                        Icons.Outlined.DesktopWindows,
+                                        Color(0xFF4F46E5),
+                                        "Desktop Mouse & Keyboard (Beta)",
+                                        "Shows a floating laptop trackpad + arrow/Esc/Ctrl/Fn keys on webpages with Hide & End Session buttons",
+                                        settings.experimentalDesktopControls
+                                    ) { v ->
+                                        onUpdateSettings { it.copy(experimentalDesktopControls = v) }
+                                    }
+
+                                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    Text(
+                                        text = "Sandboxed Sites List (Beta)",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                    Text(
+                                        text = "Sites added here always open isolated (strict shields, blocked location/clipboard, separate storage). Tap End Session to wipe them.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                    var sandboxDraft by remember { mutableStateOf("") }
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        androidx.compose.material3.OutlinedTextField(
+                                            value = sandboxDraft,
+                                            onValueChange = { sandboxDraft = it },
+                                            placeholder = { Text("example.com") },
+                                            singleLine = true,
+                                            shape = RoundedCornerShape(12.dp),
+                                            modifier = Modifier.weight(1f).testTag("experimental_sandbox_input")
+                                        )
+                                        Button(
+                                            onClick = {
+                                                if (sandboxDraft.isNotBlank()) {
+                                                    onAddCustomSandboxSite(sandboxDraft)
+                                                    sandboxDraft = ""
+                                                }
+                                            },
+                                            modifier = Modifier.height(48.dp).testTag("experimental_sandbox_add")
+                                        ) {
+                                            Text("Add")
+                                        }
+                                    }
+                                    if (settings.customSandboxSites.isNotEmpty()) {
+                                        settings.customSandboxSites.sorted().forEach { host ->
+                                            Row(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .background(MaterialTheme.colorScheme.surfaceContainerLow, RoundedCornerShape(10.dp))
+                                                    .padding(horizontal = 12.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.SpaceBetween
+                                            ) {
+                                                Text(host, style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium), modifier = Modifier.weight(1f))
+                                                TextButton(onClick = { onEndSandboxSession(host) }) {
+                                                    Text("End", maxLines = 1)
+                                                }
+                                                TextButton(onClick = { onRemoveCustomSandboxSite(host) }) {
+                                                    Text("Remove", color = MaterialTheme.colorScheme.error, maxLines = 1)
+                                                }
+                                            }
+                                        }
+                                        OutlinedButton(
+                                            onClick = { onEndSandboxSession(null) },
+                                            modifier = Modifier.fillMaxWidth().height(48.dp)
+                                        ) {
+                                            Text("End All Sandbox Sessions & Wipe Data")
                                         }
                                     }
                                 }

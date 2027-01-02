@@ -268,11 +268,23 @@ fun DiagnosticsSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(
-                                    imageVector = if (item.supported) Icons.Outlined.CheckCircle else Icons.Outlined.Info,
-                                    contentDescription = if (item.supported) "Live" else "Gated",
-                                    tint = if (item.supported) SecureGreen else WarningAmber,
-                                    modifier = Modifier.size(18.dp)
+                                val badgeText = when {
+                                    item.supported -> "LIVE"
+                                    item.name == "SharedArrayBuffer" || item.name == "Cross-Origin Isolated" -> "HDR"
+                                    else -> "N/A"
+                                }
+                                val badgeColor = when {
+                                    item.supported -> SecureGreen
+                                    badgeText == "HDR" -> WarningAmber
+                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                }
+                                Text(
+                                    text = badgeText,
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = badgeColor,
+                                    modifier = Modifier
+                                        .background(badgeColor.copy(alpha = 0.14f), RoundedCornerShape(8.dp))
+                                        .padding(horizontal = 7.dp, vertical = 3.dp)
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(
@@ -370,12 +382,12 @@ fun DiagnosticsSheet(
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    text = "Native Cross-Origin Isolation with GeckoView Fission",
+                                    text = "How Web APIs work on GeckoView (honest status)",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Mobcob runs on the bundled Mozilla GeckoView engine with Fission Site Isolation enabled (process-per-origin). COOP/COEP headers, SharedArrayBuffer, Atomics, Service Workers, WebAssembly Threads, and WebContainers work natively without relying on Android System WebView.",
+                                    text = "Mobcob runs on bundled Mozilla GeckoView with Fission Site Isolation. Service Workers & WebAssembly work on HTTPS/localhost. SharedArrayBuffer works automatically when the website sends COOP: same-origin + COEP headers (same security rule as Chrome, Brave & Firefox). Battery Status API is intentionally removed by Mozilla for privacy, and WebGPU depends on Android GPU/Vulkan support.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )
@@ -397,11 +409,16 @@ fun DiagnosticsSheet(
                                 verticalAlignment = Alignment.CenterVertically,
                                 horizontalArrangement = Arrangement.spacedBy(10.dp)
                             ) {
-                                Icon(
-                                    imageVector = if (cap.supported) Icons.Outlined.CheckCircle else Icons.Outlined.Info,
-                                    contentDescription = if (cap.supported) "Active" else "Unavailable",
-                                    tint = if (cap.supported) SecureGreen else WarningAmber,
-                                    modifier = Modifier.size(18.dp)
+                                Text(
+                                    text = if (cap.supported) "LIVE" else "N/A",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = if (cap.supported) SecureGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier
+                                        .background(
+                                            (if (cap.supported) SecureGreen else MaterialTheme.colorScheme.onSurfaceVariant).copy(alpha = 0.14f),
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .padding(horizontal = 7.dp, vertical = 3.dp)
                                 )
                                 Column(modifier = Modifier.weight(1f)) {
                                     Text(

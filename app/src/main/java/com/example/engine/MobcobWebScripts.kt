@@ -192,19 +192,41 @@ object MobcobWebScripts {
             ['Drag & Drop API','Input',function(){ return typeof DataTransfer==='function'; }],
             ['Selection API','Input',function(){ return typeof Selection==='function'; }],
             ['Input Events','Input',function(){ return typeof InputEvent==='function'; }],
+            ['Battery Status API','Hardware',function(){ return typeof navigator.getBattery==='function'; }],
             ['Global Privacy Control','Security',function(){ return !!navigator.globalPrivacyControl; }]
           ];
           var items = specs.map(function(s){
             var ok = has(s[2]);
-            var detail = ok ? 'Native GeckoView engine' : 'Not exposed on current origin/policy';
-            if (s[0] === 'SharedArrayBuffer' || s[0] === 'Cross-Origin Isolated') {
+            var name = s[0];
+            var detail = ok ? 'Live in GeckoView' : 'Not available on this page or device';
+            if (name === 'SharedArrayBuffer' || name === 'Cross-Origin Isolated') {
               detail = ok
-                ? 'Active natively (Fission Cross-Origin Isolated)'
+                ? 'Active natively (site sent COOP + COEP headers)'
                 : (!window.isSecureContext
-                    ? 'Requires HTTPS secure context'
-                    : 'Waiting for page COOP+COEP response headers');
+                    ? 'Needs HTTPS (or localhost)'
+                    : 'Site must send COOP: same-origin + COEP headers (browser standard)');
+            } else if (name === 'Battery Status API') {
+              detail = ok
+                ? 'Exposed'
+                : 'Removed by Mozilla Gecko for anti-fingerprinting privacy';
+            } else if (name === 'WebGPU') {
+              detail = ok
+                ? 'Active (hardware GPU backend)'
+                : 'Needs supported Android GPU/Vulkan driver & GeckoView WebGPU flag';
+            } else if (name === 'Service Workers') {
+              detail = ok
+                ? 'Live in GeckoView (requires HTTPS or localhost to register)'
+                : 'Needs HTTPS secure context (blocked on plain HTTP or data: pages)';
+            } else if (name === 'Network Information') {
+              detail = ok
+                ? 'Active'
+                : 'Not exposed in GeckoView (also protects Wi-Fi/cellular info)';
+            } else if (name === 'File System Access' || name === 'Cookie Store API') {
+              detail = ok
+                ? 'Active'
+                : 'Chromium-only draft API (not shipped in Gecko/Firefox)';
             }
-            return { name: s[0], category: s[1], ok: ok, detail: detail };
+            return { name: name, category: s[1], ok: ok, detail: detail };
           });
           function catOf(n){
             if (/^(HTML|DOM|Document|Element|Node|Shadow|CustomElement|CharacterData|Text|Comment|Range|Selection|TreeWalker|XPath|CSS|StyleSheet)/.test(n)) return 'DOM & HTML';

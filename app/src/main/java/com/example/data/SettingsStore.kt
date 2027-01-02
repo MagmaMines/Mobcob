@@ -98,6 +98,12 @@ class SettingsStore(private val context: Context) {
         val CUSTOM_PROXY_RULE = stringPreferencesKey("custom_proxy_rule")
         val BLOCK_PRIVATE_SCREENSHOTS = booleanPreferencesKey("block_private_screenshots")
         val BOUNCE_TRACKING_MITIGATION = booleanPreferencesKey("bounce_tracking_mitigation")
+        val PULL_TO_REFRESH_ENABLED = booleanPreferencesKey("pull_to_refresh_enabled")
+        val SEARCH_BAR_GRADIENT_MATCH = booleanPreferencesKey("search_bar_gradient_match")
+        val SEARCH_BAR_CUSTOM_COLOR = longPreferencesKey("search_bar_custom_color")
+        val EXPERIMENTAL_DESKTOP_CONTROLS = booleanPreferencesKey("experimental_desktop_controls")
+        val CUSTOM_SANDBOX_SITES = stringSetPreferencesKey("custom_sandbox_sites")
+        val UX_V3_DEFAULTS_MIGRATED = booleanPreferencesKey("ux_v3_defaults_migrated")
     }
 
     private fun readSettings(prefs: Preferences): BrowserSettings = BrowserSettings(
@@ -128,7 +134,9 @@ class SettingsStore(private val context: Context) {
         thirdPartyCookies = prefs[Keys.THIRD_PARTY_COOKIES] ?: false,
         httpsOnlyMode = prefs[Keys.HTTPS_ONLY_MODE] ?: true,
         doNotTrack = prefs[Keys.DO_NOT_TRACK] ?: true,
-        blockPopups = prefs[Keys.BLOCK_POPUPS] ?: true,
+        blockPopups = if (prefs[Keys.UX_V3_DEFAULTS_MIGRATED] == true) {
+            prefs[Keys.BLOCK_POPUPS] ?: false
+        } else false,
         blockAutoplay = prefs[Keys.BLOCK_AUTOPLAY] ?: true,
         webrtcPrivacyMode = prefs[Keys.WEBRTC_PRIVACY_MODE] ?: true,
         adBlockerEnabled = prefs[Keys.AD_BLOCKER_ENABLED] ?: true,
@@ -176,8 +184,12 @@ class SettingsStore(private val context: Context) {
         dohProviderUrl = prefs[Keys.DOH_PROVIDER_URL] ?: "https://mozilla.cloudflare-dns.com/dns-query",
         fingerprintShield = prefs[Keys.FINGERPRINT_SHIELD] ?: true,
         blockWifiConnectionApi = prefs[Keys.BLOCK_WIFI_CONNECTION_API] ?: true,
-        autoSandboxSuspiciousUrls = prefs[Keys.AUTO_SANDBOX_SUSPICIOUS] ?: true,
-        askBeforeUnsafeUrl = prefs[Keys.ASK_BEFORE_UNSAFE_URL] ?: true,
+        autoSandboxSuspiciousUrls = if (prefs[Keys.UX_V3_DEFAULTS_MIGRATED] == true) {
+            prefs[Keys.AUTO_SANDBOX_SUSPICIOUS] ?: false
+        } else false,
+        askBeforeUnsafeUrl = if (prefs[Keys.UX_V3_DEFAULTS_MIGRATED] == true) {
+            prefs[Keys.ASK_BEFORE_UNSAFE_URL] ?: false
+        } else false,
         crossOriginIsolatedOrigins = prefs[Keys.CROSS_ORIGIN_ISOLATED_ORIGINS]
             ?.filter { it.isNotBlank() && it != "*" }
             ?.toSet()
@@ -191,7 +203,16 @@ class SettingsStore(private val context: Context) {
         blockLocalNetworkAccess = prefs[Keys.BLOCK_LOCAL_NETWORK] ?: true,
         customProxyRule = prefs[Keys.CUSTOM_PROXY_RULE].orEmpty().trim(),
         blockPrivateScreenshots = prefs[Keys.BLOCK_PRIVATE_SCREENSHOTS] ?: true,
-        bounceTrackingMitigation = prefs[Keys.BOUNCE_TRACKING_MITIGATION] ?: true
+        bounceTrackingMitigation = prefs[Keys.BOUNCE_TRACKING_MITIGATION] ?: true,
+        pullToRefreshEnabled = prefs[Keys.PULL_TO_REFRESH_ENABLED] ?: false,
+        searchBarGradientMatch = prefs[Keys.SEARCH_BAR_GRADIENT_MATCH] ?: true,
+        searchBarCustomColorHex = prefs[Keys.SEARCH_BAR_CUSTOM_COLOR] ?: 0L,
+        experimentalDesktopControls = prefs[Keys.EXPERIMENTAL_DESKTOP_CONTROLS] ?: false,
+        customSandboxSites = prefs[Keys.CUSTOM_SANDBOX_SITES]
+            ?.map { it.trim().lowercase() }
+            ?.filter { it.isNotBlank() }
+            ?.toSet()
+            ?: emptySet()
     )
 
     val settingsFlow: Flow<BrowserSettings> = context.mobcobDataStore.data.map { readSettings(it) }
@@ -279,6 +300,15 @@ class SettingsStore(private val context: Context) {
             prefs[Keys.CUSTOM_PROXY_RULE] = next.customProxyRule.trim()
             prefs[Keys.BLOCK_PRIVATE_SCREENSHOTS] = next.blockPrivateScreenshots
             prefs[Keys.BOUNCE_TRACKING_MITIGATION] = next.bounceTrackingMitigation
+            prefs[Keys.PULL_TO_REFRESH_ENABLED] = next.pullToRefreshEnabled
+            prefs[Keys.SEARCH_BAR_GRADIENT_MATCH] = next.searchBarGradientMatch
+            prefs[Keys.SEARCH_BAR_CUSTOM_COLOR] = next.searchBarCustomColorHex
+            prefs[Keys.EXPERIMENTAL_DESKTOP_CONTROLS] = next.experimentalDesktopControls
+            prefs[Keys.CUSTOM_SANDBOX_SITES] = next.customSandboxSites
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() }
+                .toSet()
+            prefs[Keys.UX_V3_DEFAULTS_MIGRATED] = true
         }
     }
 }

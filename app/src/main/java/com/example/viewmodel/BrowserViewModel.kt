@@ -1282,7 +1282,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         val cfg = settings.value
         val tab = _tabs.value.firstOrNull { it.id == targetTabId }
+        val navHost = UrlHelper.displayHost(url).lowercase().removePrefix("www.")
+        val matchesCustomSandbox = navHost.isNotBlank() && cfg.customSandboxSites.any { entry ->
+            val clean = entry.trim().lowercase().removePrefix("www.")
+            clean.isNotBlank() && (navHost == clean || navHost.endsWith(".$clean"))
+        }
         val isLocalSafe = UrlHelper.isLocalhostUrl(url) || url.startsWith("file://", ignoreCase = true)
+        if (matchesCustomSandbox && tab?.isSandboxed != true) {
+            loadUrlInTabSandbox(
+                targetTabId,
+                url,
+                listOf("Site is on your Experimental Sandboxed Sites list"),
+                "SAFE",
+                "Isolated sandbox session"
+            )
+            return
+        }
         if (!isLocalSafe && tab?.isSandboxed != true && url !in sessionApprovedUnsafeUrls) {
             val assessment = SecurityScanner.scanUrl(url)
             if (assessment.level != RiskLevel.SAFE) {
@@ -2900,6 +2915,63 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _isRunningDiagnostics.value = false
         }
         webViewPool.runDiagnostics(liveTabId, getApplication(), onDone)
+    }
+
+    fun sendDesktopInput(payload: org.json.JSONObject): Boolean {
+        val entry = webViewPool.get(_activeTabId.value) ?: return false
+        return GeckoSessionFactory.sendDesktopInput(entry, payload)
+    }
+
+    fun addCustomSandboxSite(rawInput: String) {
+        val cleaned = rawInput.trim()
+            .removePrefix("https://")
+            .removePrefix("http://")
+            .substringBefore('/')
+            .substringBefore('?')
+            .removePrefix("www.")
+            .lowercase()
+        if (cleaned.isBlank() || !cleaned.contains('.')) {
+            emitSnackbar("Enter a valid domain (e.g. example.com)")
+            return
+        }
+        updateSettings { it.copy(customSandboxSites = it.customSandboxSites + cleaned) }
+        emitSnackbar("$cleaned will open in Sandbox mode")
+    }
+
+    fun removeCustomSandboxSite(host: String) {
+        updateSettings { it.copy(customSandboxSites = it.customSandboxSites - host) }
+    }
+
+    fun endSandboxSession(hostFilter: String? = null) {
+        val cleanFilter = hostFilter?.trim()?.lowercase()?.removePrefix("www.").orEmpty()
+        val toClose = _tabs.value.filter { t ->
+            t.isSandboxed && (cleanFilter.isEmpty() ||
+                UrlHelper.displayHost(t.url).lowercase().removePrefix("www.").let { h ->
+                    h == cleanFilter || h.endsWith(".$cleanFilter")
+                })
+        }
+        toClose.forEach { t ->
+            clearTransientWebUi(t.id)
+            tabOverridesCache.remove(t.id)
+            webViewPool.remove(t.id)
+        }
+        if (toClose.isNotEmpty()) {
+            val ids = toClose.map { it.id }.toSet()
+            val remaining = _tabs.value.filterNot { it.id in ids }
+            if (remaining.isEmpty()) {
+                val fresh = BrowserTab(url = MOBCOB_HOME_URL, title = "Start Page")
+                _tabs.value = listOf(fresh)
+                _activeTabId.value = fresh.id
+            } else {
+                _tabs.value = remaining
+                if (_activeTabId.value in ids) _activeTabId.value = remaining.last().id
+            }
+        }
+        webViewPool.clearSandboxProfile()
+        emitSnackbar(
+            if (cleanFilter.isEmpty()) "Sandbox session ended & data wiped"
+            else "Ended sandbox session for $cleanFilter"
+        )
     }
 
     fun updatePythonCode(code: String) {

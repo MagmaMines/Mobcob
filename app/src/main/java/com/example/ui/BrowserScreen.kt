@@ -213,6 +213,7 @@ import com.example.ui.components.SplitToolDock
 import com.example.ui.components.StartPage
 import com.example.ui.components.AppleJsDialogSheet
 import com.example.ui.components.ApplePromptDialog
+import com.example.ui.components.DesktopInputOverlay
 import com.example.ui.components.TabSwitcherSheet
 import com.example.ui.components.UnsafeUrlPromptDialog
 import com.example.ui.components.WallpaperCropDialog
@@ -300,12 +301,51 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
     }
 
     var startBookmarksWithAdd by remember { mutableStateOf(false) }
+    var showAddShortcutDialog by remember { mutableStateOf(false) }
+    var newShortcutTitle by remember { mutableStateOf("") }
+    var newShortcutUrl by remember { mutableStateOf("") }
     var showWallpaperCropDialog by remember { mutableStateOf(false) }
     var clipboardCandidate by remember { mutableStateOf<String?>(null) }
     var isSplitFullscreen by remember { mutableStateOf(false) }
+    var desktopPanelOpen by remember { mutableStateOf(false) }
+    var desktopSessionDismissedForUrl by remember { mutableStateOf<String?>(null) }
+    var showFullscreenHint by remember { mutableStateOf(false) }
+
+    val addressBarGradientBrush = remember(
+        settings.searchBarGradientMatch,
+        settings.searchBarCustomColorHex,
+        settings.wallpaperGradientStartHex,
+        settings.wallpaperGradientEndHex
+    ) {
+        when {
+            settings.searchBarCustomColorHex != 0L -> {
+                val base = Color(settings.searchBarCustomColorHex)
+                androidx.compose.ui.graphics.Brush.horizontalGradient(
+                    listOf(
+                        androidx.compose.ui.graphics.lerp(base, Color.White, 0.30f).copy(alpha = 0.85f),
+                        androidx.compose.ui.graphics.lerp(base, Color.White, 0.44f).copy(alpha = 0.85f)
+                    )
+                )
+            }
+            settings.searchBarGradientMatch -> androidx.compose.ui.graphics.Brush.horizontalGradient(
+                listOf(
+                    androidx.compose.ui.graphics.lerp(Color(settings.wallpaperGradientStartHex), Color.White, 0.30f).copy(alpha = 0.32f),
+                    androidx.compose.ui.graphics.lerp(Color(settings.wallpaperGradientEndHex), Color.White, 0.30f).copy(alpha = 0.32f)
+                )
+            )
+            else -> null
+        }
+    }
 
     LaunchedEffect(overlay) {
         if (overlay == ActiveOverlay.None) isSplitFullscreen = false
+    }
+
+    LaunchedEffect(activeTab.url, activeTab.isLoading) {
+        if (activeTab.isLoading) {
+            // Re-offer the floating Desktop Controls chip whenever a page reloads while enabled.
+            desktopSessionDismissedForUrl = null
+        }
     }
 
     LaunchedEffect(activeTab.url) {
@@ -480,17 +520,34 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
     }
 
     DisposableEffect(isFullscreen) {
-        val window = (context as? Activity)?.window
+        val act = context as? Activity
+        val window = act?.window
         if (window != null) {
             val controller = WindowCompat.getInsetsController(window, view)
             if (isFullscreen) {
                 controller.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                 controller.hide(WindowInsetsCompat.Type.systemBars())
+                act.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
             } else {
                 controller.show(WindowInsetsCompat.Type.systemBars())
+                act.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
             }
         }
-        onDispose { }
+        onDispose {
+            if (isFullscreen) {
+                act?.requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+            }
+        }
+    }
+
+    LaunchedEffect(isFullscreen) {
+        if (isFullscreen) {
+            showFullscreenHint = true
+            kotlinx.coroutines.delay(2400L)
+            showFullscreenHint = false
+        } else {
+            showFullscreenHint = false
+        }
     }
 
     BackHandler(enabled = isFullscreen || isOmniboxEditing || isFindActive || activeTab.canGoBack || activeTab.url != MOBCOB_HOME_URL) {
@@ -541,7 +598,7 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                     .background(MaterialTheme.colorScheme.background)
                     .windowInsetsPadding(WindowInsets.navigationBars.only(WindowInsetsSides.Horizontal))
             ) {
-                if (isExpanded) {
+                if (isExpanded && !isFullscreen) {
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surfaceContainerLow,
                         modifier = Modifier
@@ -590,47 +647,50 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                 }
 
                 Column(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                    // Top safe area & optional tab strip / top URL bar
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .background(MaterialTheme.colorScheme.surface)
-                            .windowInsetsPadding(WindowInsets.statusBars)
-                    ) {
-                        if (showTabStrip) {
-                            DesktopTabStrip(
-                                tabs = tabs,
-                                activeTabId = activeTab.id,
-                                onSelectTab = viewModel::switchTab,
-                                onCloseTab = viewModel::closeTab,
-                                onNewTab = { viewModel.createNewTab() }
-                            )
-                        }
-                        if (useTopToolbar) {
-                            BrowserAddressBar(
-                                tab = activeTab,
-                                isBookmarked = isBookmarked,
-                                showCompactNavIcons = true,
-                                compactDensity = settings.compactToolbar,
-                                onOmniboxClick = viewModel::openOmnibox,
-                                onSiteInfoClick = { viewModel.setOverlay(ActiveOverlay.SiteInfo) },
-                                onBack = viewModel::goBack,
-                                onForward = viewModel::goForward,
-                                onReloadOrStop = viewModel::reloadOrStop,
-                                onToggleBookmark = viewModel::toggleBookmarkCurrentPage,
-                                onOpenTabs = { viewModel.setOverlay(ActiveOverlay.Tabs) },
-                                onOpenMenu = { viewModel.setOverlay(ActiveOverlay.Menu) },
-                                tabCount = tabs.size,
-                                onSwipeTab = viewModel::switchAdjacentTab,
-                                onToggleMute = viewModel::toggleActivePageMute,
-                                onHome = { viewModel.navigateToUrl(MOBCOB_HOME_URL) }
-                            )
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                    // Top safe area & optional tab strip / top URL bar (hidden in fullscreen)
+                    if (!isFullscreen) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .background(MaterialTheme.colorScheme.surface)
+                                .windowInsetsPadding(WindowInsets.statusBars)
+                        ) {
+                            if (showTabStrip) {
+                                DesktopTabStrip(
+                                    tabs = tabs,
+                                    activeTabId = activeTab.id,
+                                    onSelectTab = viewModel::switchTab,
+                                    onCloseTab = viewModel::closeTab,
+                                    onNewTab = { viewModel.createNewTab() }
+                                )
+                            }
+                            if (useTopToolbar) {
+                                BrowserAddressBar(
+                                    tab = activeTab,
+                                    isBookmarked = isBookmarked,
+                                    showCompactNavIcons = true,
+                                    compactDensity = settings.compactToolbar,
+                                    onOmniboxClick = viewModel::openOmnibox,
+                                    onSiteInfoClick = { viewModel.setOverlay(ActiveOverlay.SiteInfo) },
+                                    onBack = viewModel::goBack,
+                                    onForward = viewModel::goForward,
+                                    onReloadOrStop = viewModel::reloadOrStop,
+                                    onToggleBookmark = viewModel::toggleBookmarkCurrentPage,
+                                    onOpenTabs = { viewModel.setOverlay(ActiveOverlay.Tabs) },
+                                    onOpenMenu = { viewModel.setOverlay(ActiveOverlay.Menu) },
+                                    tabCount = tabs.size,
+                                    onSwipeTab = viewModel::switchAdjacentTab,
+                                    onToggleMute = viewModel::toggleActivePageMute,
+                                    onHome = { viewModel.navigateToUrl(MOBCOB_HOME_URL) },
+                                    searchBarGradientBrush = addressBarGradientBrush
+                                )
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                            }
                         }
                     }
 
                     AnimatedVisibility(
-                        visible = isFindActive,
+                        visible = isFindActive && !isFullscreen,
                         enter = expandVertically(spring(dampingRatio = Spring.DampingRatioMediumBouncy, stiffness = Spring.StiffnessMedium)) + fadeIn(),
                         exit = shrinkVertically() + fadeOut()
                     ) {
@@ -705,6 +765,9 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                     AndroidView(
                                         factory = { ctx ->
                                             org.mozilla.geckoview.GeckoView(ctx).apply {
+                                                // Use TextureView so Compose overlays, TabSwitcher, and closing tabs never bleed through
+                                                runCatching { setViewBackend(org.mozilla.geckoview.GeckoView.BACKEND_TEXTURE_VIEW) }
+                                                runCatching { coverUntilFirstPaint(android.graphics.Color.TRANSPARENT) }
                                                 layoutParams = FrameLayout.LayoutParams(
                                                     ViewGroup.LayoutParams.MATCH_PARENT,
                                                     ViewGroup.LayoutParams.MATCH_PARENT
@@ -785,7 +848,7 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                         isOnline = isOnline,
                                         totalBlockedTrackers = totalBlocked,
                                         pinnedBookmarks = pinnedBookmarks,
-                                        recentHistory = history,
+                                        recentHistory = if (settings.historyLockEnabled && !isVaultUnlocked) emptyList() else history,
                                         clipboardCandidate = clipboardCandidate,
                                         activeAccountInitial = activeAccountInitial,
                                         activeAccountColorHex = activeAccountColorHex,
@@ -809,8 +872,9 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                         onOpenDownloads = { viewModel.setOverlay(ActiveOverlay.DownloadsOffline) },
                                         onOpenOffline = { viewModel.setOverlay(ActiveOverlay.DownloadsOffline) },
                                         onAddShortcut = {
-                                            startBookmarksWithAdd = true
-                                            viewModel.setOverlay(ActiveOverlay.Bookmarks)
+                                            newShortcutTitle = ""
+                                            newShortcutUrl = ""
+                                            showAddShortcutDialog = true
                                         },
                                           isBatterySaverActive = isBatterySaverActive,
                                           onSelectSearchEngine = { engine ->
@@ -830,10 +894,13 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
 
                                   else -> {
                                       val haptic = LocalHapticFeedback.current
-                                      val pullThresholdPx = with(density) { 52.dp.toPx() }
-                                      val maxPullPx = with(density) { 96.dp.toPx() }
+                                      val pullThresholdPx = with(density) { 86.dp.toPx() }
+                                      val topEdgeZonePx = with(density) { 108.dp.toPx() }
+                                      val maxPullPx = with(density) { 116.dp.toPx() }
                                       var pullDragPx by remember(activeTab.id) { mutableFloatStateOf(0f) }
-                                      val canPullReload = activeTab.isAtTop &&
+                                      val canPullReload = settings.pullToRefreshEnabled &&
+                                          !isFullscreen &&
+                                          activeTab.isAtTop &&
                                           (!activeTab.isLoading || activeTab.progress >= 60) &&
                                           activeTab.errorState.kind == PageErrorKind.NONE &&
                                           !UrlHelper.isInternalUrl(activeTab.url)
@@ -849,6 +916,7 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                                       val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Initial)
                                                       val startX = down.position.x
                                                       val startY = down.position.y
+                                                      if (startY > topEdgeZonePx) return@awaitEachGesture
                                                       var engaged = false
                                                       var cancelled = false
                                                       while (!cancelled) {
@@ -862,12 +930,12 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                                                   cancelled = true
                                                               } else if (totalDy < -16f) {
                                                                   cancelled = true
-                                                              } else if (totalDy > 22f && totalDy > abs(totalDx) * 1.25f) {
+                                                              } else if (totalDy > 40f && totalDy > abs(totalDx) * 1.4f) {
                                                                   engaged = true
                                                               }
                                                           }
                                                           if (engaged) {
-                                                              pullDragPx = (totalDy * 0.7f).coerceIn(0f, maxPullPx)
+                                                              pullDragPx = (totalDy * 0.65f).coerceIn(0f, maxPullPx)
                                                           }
                                                       }
                                                       if (engaged && pullDragPx >= pullThresholdPx) {
@@ -879,6 +947,22 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                               }
                                       ) {
                                           liveWebViewPane(Modifier.fillMaxSize())
+                                          if (settings.experimentalDesktopControls &&
+                                              !isFullscreen &&
+                                              !UrlHelper.isInternalUrl(activeTab.url) &&
+                                              desktopSessionDismissedForUrl != activeTab.url
+                                          ) {
+                                              DesktopInputOverlay(
+                                                  panelOpen = desktopPanelOpen,
+                                                  onTogglePanel = { desktopPanelOpen = it },
+                                                  onEndSession = {
+                                                      desktopPanelOpen = false
+                                                      desktopSessionDismissedForUrl = activeTab.url
+                                                      viewModel.emitSnackbar("Desktop controls ended · reload page to show again")
+                                                  },
+                                                  onSendInput = { viewModel.sendDesktopInput(it) }
+                                              )
+                                          }
                                           if (pullDragPx > 12f) {
                                               val ready = pullDragPx >= pullThresholdPx
                                               Surface(
@@ -1240,7 +1324,10 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                         onOpenAuditInSandbox = viewModel::openAuditUrlInSandbox,
                                         onOpenAuditNormally = viewModel::openAuditUrlNormally,
                                         onDeleteAudit = viewModel::deleteSecurityAudit,
-                                        onClearAllAudits = viewModel::clearAllSecurityAudits
+                                        onClearAllAudits = viewModel::clearAllSecurityAudits,
+                                        onAddCustomSandboxSite = viewModel::addCustomSandboxSite,
+                                        onRemoveCustomSandboxSite = viewModel::removeCustomSandboxSite,
+                                        onEndSandboxSession = viewModel::endSandboxSession
                                     )
                                     ActiveOverlay.Passwords -> PasswordsSheet(
                                         passwords = passwords,
@@ -1306,54 +1393,57 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                         }
                     }
 
-                    if (!useTopToolbar) {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.surface)
-                                .windowInsetsPadding(WindowInsets.navigationBars)
-                        ) {
-                            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                            BrowserAddressBar(
-                                tab = activeTab,
-                                isBookmarked = isBookmarked,
-                                showCompactNavIcons = false,
-                                compactDensity = settings.compactToolbar,
-                                onOmniboxClick = viewModel::openOmnibox,
-                                onSiteInfoClick = { viewModel.setOverlay(ActiveOverlay.SiteInfo) },
-                                onBack = viewModel::goBack,
-                                onForward = viewModel::goForward,
-                                onReloadOrStop = viewModel::reloadOrStop,
-                                onToggleBookmark = viewModel::toggleBookmarkCurrentPage,
-                                onOpenTabs = { viewModel.setOverlay(ActiveOverlay.Tabs) },
-                                onOpenMenu = { viewModel.setOverlay(ActiveOverlay.Menu) },
-                                tabCount = tabs.size,
-                                onSwipeTab = viewModel::switchAdjacentTab,
-                                onToggleMute = viewModel::toggleActivePageMute,
-                                onHome = { viewModel.navigateToUrl(MOBCOB_HOME_URL) }
-                            )
-                            BrowserBottomNavBar(
-                                tab = activeTab,
-                                tabCount = tabs.size,
-                                compactDensity = settings.compactToolbar,
-                                onBack = viewModel::goBack,
-                                onForward = viewModel::goForward,
-                                onHome = { viewModel.navigateToUrl(MOBCOB_HOME_URL) },
-                                onOpenTabs = { viewModel.setOverlay(ActiveOverlay.Tabs) },
-                                onOpenMenu = { viewModel.setOverlay(ActiveOverlay.Menu) }
+                    if (!isFullscreen) {
+                        if (!useTopToolbar) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .windowInsetsPadding(WindowInsets.navigationBars)
+                            ) {
+                                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                BrowserAddressBar(
+                                    tab = activeTab,
+                                    isBookmarked = isBookmarked,
+                                    showCompactNavIcons = false,
+                                    compactDensity = settings.compactToolbar,
+                                    onOmniboxClick = viewModel::openOmnibox,
+                                    onSiteInfoClick = { viewModel.setOverlay(ActiveOverlay.SiteInfo) },
+                                    onBack = viewModel::goBack,
+                                    onForward = viewModel::goForward,
+                                    onReloadOrStop = viewModel::reloadOrStop,
+                                    onToggleBookmark = viewModel::toggleBookmarkCurrentPage,
+                                    onOpenTabs = { viewModel.setOverlay(ActiveOverlay.Tabs) },
+                                    onOpenMenu = { viewModel.setOverlay(ActiveOverlay.Menu) },
+                                    tabCount = tabs.size,
+                                    onSwipeTab = viewModel::switchAdjacentTab,
+                                    onToggleMute = viewModel::toggleActivePageMute,
+                                    onHome = { viewModel.navigateToUrl(MOBCOB_HOME_URL) },
+                                    searchBarGradientBrush = addressBarGradientBrush
+                                )
+                                BrowserBottomNavBar(
+                                    tab = activeTab,
+                                    tabCount = tabs.size,
+                                    compactDensity = settings.compactToolbar,
+                                    onBack = viewModel::goBack,
+                                    onForward = viewModel::goForward,
+                                    onHome = { viewModel.navigateToUrl(MOBCOB_HOME_URL) },
+                                    onOpenTabs = { viewModel.setOverlay(ActiveOverlay.Tabs) },
+                                    onOpenMenu = { viewModel.setOverlay(ActiveOverlay.Menu) }
+                                )
+                            }
+                        } else {
+                            // Balanced bottom safe inset when URL bar is at the top so the WebView
+                            // never bleeds behind Android system navigation buttons or gesture sensors
+                            Spacer(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .background(MaterialTheme.colorScheme.surface)
+                                    .windowInsetsPadding(
+                                        WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)
+                                    )
                             )
                         }
-                    } else {
-                        // Balanced bottom safe inset when URL bar is at the top so the WebView
-                        // never bleeds behind Android system navigation buttons or gesture sensors
-                        Spacer(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .background(MaterialTheme.colorScheme.surface)
-                                .windowInsetsPadding(
-                                    WindowInsets.navigationBars.union(WindowInsets.ime).only(WindowInsetsSides.Bottom)
-                                )
-                        )
                     }
                 }
             }
@@ -1507,7 +1597,80 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
             )
         }
 
-        // GeckoView renders HTML5 fullscreen video natively inside its view; back button exits fullscreen.
+        // Brief fading hint when entering fullscreen video / game / iframe
+        AnimatedVisibility(
+            visible = showFullscreenHint,
+            enter = fadeIn(tween(180)),
+            exit = fadeOut(tween(420)),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 28.dp)
+        ) {
+            Surface(
+                shape = RoundedCornerShape(99.dp),
+                color = Color.Black.copy(alpha = 0.72f)
+            ) {
+                Text(
+                    text = "Press Back to exit fullscreen",
+                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                    color = Color.White,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp)
+                )
+            }
+        }
+
+        // Inline Add Shortcut dialog (opens directly on StartPage without launching Bookmarks panel)
+        if (showAddShortcutDialog) {
+            androidx.compose.material3.AlertDialog(
+                onDismissRequest = { showAddShortcutDialog = false },
+                title = { Text("Add shortcut") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        androidx.compose.material3.OutlinedTextField(
+                            value = newShortcutTitle,
+                            onValueChange = { newShortcutTitle = it },
+                            label = { Text("Name") },
+                            placeholder = { Text("e.g. YouTube") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("add_shortcut_name_input")
+                        )
+                        androidx.compose.material3.OutlinedTextField(
+                            value = newShortcutUrl,
+                            onValueChange = { newShortcutUrl = it },
+                            label = { Text("Website URL") },
+                            placeholder = { Text("https://example.com") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth().testTag("add_shortcut_url_input")
+                        )
+                    }
+                },
+                confirmButton = {
+                    androidx.compose.material3.TextButton(
+                        onClick = {
+                            val rawUrl = newShortcutUrl.trim()
+                            if (rawUrl.isNotBlank()) {
+                                val resolved = if (rawUrl.startsWith("http://", true) || rawUrl.startsWith("https://", true)) {
+                                    rawUrl
+                                } else {
+                                    "https://$rawUrl"
+                                }
+                                val title = newShortcutTitle.trim().ifBlank { UrlHelper.displayHost(resolved).ifBlank { rawUrl } }
+                                viewModel.bookmarkUrl(title, resolved, isPinned = true)
+                            }
+                            showAddShortcutDialog = false
+                        },
+                        modifier = Modifier.testTag("add_shortcut_confirm")
+                    ) {
+                        Text("Add")
+                    }
+                },
+                dismissButton = {
+                    androidx.compose.material3.TextButton(onClick = { showAddShortcutDialog = false }) {
+                        Text("Cancel")
+                    }
+                }
+            )
+        }
 
         // Frosted web JS dialogs
         jsDialog?.let { dlg ->

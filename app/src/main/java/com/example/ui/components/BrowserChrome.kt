@@ -190,7 +190,8 @@ fun BrowserAddressBar(
     modifier: Modifier = Modifier,
     onSwipeTab: (Int) -> Unit = {},
     onToggleMute: () -> Unit = {},
-    onHome: () -> Unit = {}
+    onHome: () -> Unit = {},
+    searchBarGradientBrush: Brush? = null
 ) {
     val isHome = tab.url == MOBCOB_HOME_URL
     val isSecure = UrlHelper.isSecureUrl(tab.url)
@@ -269,15 +270,20 @@ fun BrowserAddressBar(
                         onClick = onOmniboxClick,
                         interactionSource = pillInteraction,
                         shape = RoundedCornerShape(99.dp),
-                        color = if (tab.isPrivate) {
-                            PrivateAccent.copy(alpha = 0.16f)
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerLow
+                        color = when {
+                            tab.isPrivate -> PrivateAccent.copy(alpha = 0.16f)
+                            searchBarGradientBrush != null -> Color.Transparent
+                            else -> MaterialTheme.colorScheme.surfaceContainerLow
                         },
                         modifier = Modifier
                             .minimumInteractiveComponentSize()
                             .weight(1f)
                             .height(pillHeight)
+                            .then(
+                                if (!tab.isPrivate && searchBarGradientBrush != null) {
+                                    Modifier.background(searchBarGradientBrush, RoundedCornerShape(99.dp))
+                                } else Modifier
+                            )
                             .graphicsLayer {
                                 translationX = smoothSwipeOffset * 0.45f
                                 scaleX = pillPressScale

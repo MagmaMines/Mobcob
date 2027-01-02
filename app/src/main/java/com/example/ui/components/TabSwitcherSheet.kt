@@ -583,7 +583,7 @@ fun TabSwitcherSheet(
                         modifier = Modifier.horizontalScroll(rememberScrollState()),
                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        listOf("General", "Work", "Research").forEach { preset ->
+                        listOf("General", "Work", "Research", "Shopping", "Games", "Social", "Docs").forEach { preset ->
                             FilterChip(
                                 selected = customName == preset,
                                 onClick = { customName = preset },
@@ -810,6 +810,34 @@ private fun TabPreviewCard(
                                 overflow = TextOverflow.Ellipsis
                             )
                         }
+                    }
+
+                    // Unmistakable tab mode pill (NORMAL / PRIVATE / SANDBOX)
+                    val modeLabel = when {
+                        tab.isSandboxed -> "SANDBOX"
+                        tab.isPrivate -> "PRIVATE"
+                        else -> "NORMAL"
+                    }
+                    val modeBg = when {
+                        tab.isSandboxed -> Color(0xFFD97706)
+                        tab.isPrivate -> PrivateAccent
+                        else -> MaterialTheme.colorScheme.primary
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(99.dp),
+                        color = modeBg.copy(alpha = 0.92f),
+                        modifier = Modifier
+                            .align(Alignment.TopEnd)
+                            .padding(6.dp)
+                    ) {
+                        Text(
+                            text = modeLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = Color.White,
+                            modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                        )
                     }
 
                     // Folder chip neatly anchored top-left when grouped

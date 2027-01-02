@@ -30,13 +30,18 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.CloudDone
 import androidx.compose.material.icons.outlined.CloudDownload
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.GraphicEq
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.InsertDriveFile
 import androidx.compose.material.icons.outlined.Shield
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material.icons.outlined.WarningAmber
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
@@ -90,16 +95,40 @@ fun DownloadsOfflineSheet(
 
     var tabIndex by remember { mutableIntStateOf(0) }
     var searchQuery by remember { mutableStateOf("") }
+    var selectedDownloadType by remember { mutableStateOf("All") }
     val dateFmt = remember { SimpleDateFormat("MMM d, HH:mm", Locale.getDefault()) }
 
+    fun categoryOf(dl: DownloadEntity): String {
+        val m = dl.mimeType.lowercase(Locale.US)
+        val name = dl.fileName.lowercase(Locale.US)
+        return when {
+            m.startsWith("image/") || name.endsWith(".png") || name.endsWith(".jpg") || name.endsWith(".jpeg") || name.endsWith(".webp") || name.endsWith(".gif") -> "Images"
+            m.startsWith("video/") || name.endsWith(".mp4") || name.endsWith(".mkv") || name.endsWith(".webm") || name.endsWith(".mov") -> "Videos"
+            m.startsWith("audio/") || name.endsWith(".mp3") || name.endsWith(".wav") || name.endsWith(".ogg") || name.endsWith(".m4a") || name.endsWith(".flac") -> "Audio"
+            m.contains("pdf") || m.contains("document") || m.contains("text") || name.endsWith(".pdf") || name.endsWith(".doc") || name.endsWith(".docx") || name.endsWith(".txt") || name.endsWith(".csv") -> "Docs"
+            else -> "Files"
+        }
+    }
+
     val totalArchiveBytes = remember(archives) { archives.sumOf { it.sizeBytes } }
+    val downloadCounts = remember(downloads) {
+        val map = mutableMapOf<String, Int>()
+        downloads.forEach { dl ->
+            val cat = categoryOf(dl)
+            map[cat] = (map[cat] ?: 0) + 1
+        }
+        map
+    }
     val filteredArchives = remember(archives, searchQuery) {
         val q = searchQuery.trim().lowercase()
         if (q.isEmpty()) archives else archives.filter { it.title.lowercase().contains(q) || it.url.lowercase().contains(q) }
     }
-    val filteredDownloads = remember(downloads, searchQuery) {
+    val filteredDownloads = remember(downloads, searchQuery, selectedDownloadType) {
         val q = searchQuery.trim().lowercase()
-        if (q.isEmpty()) downloads else downloads.filter { it.fileName.lowercase().contains(q) || it.url.lowercase().contains(q) }
+        downloads.filter { dl ->
+            (selectedDownloadType == "All" || categoryOf(dl) == selectedDownloadType) &&
+                (q.isEmpty() || dl.fileName.lowercase().contains(q) || dl.url.lowercase().contains(q))
+        }
     }
 
     MobcobAmbientBackdrop(modifier = modifier) {
@@ -171,6 +200,58 @@ fun DownloadsOfflineSheet(
                         placeholder = if (tabIndex == 0) "Search saved pages…" else "Search downloads…",
                         modifier = Modifier.padding(horizontal = Space.md)
                     )
+                    if (tabIndex == 1) {
+                        Spacer(Modifier.height(8.dp))
+                        val filterItems = listOf(
+                            Triple("All", Icons.Outlined.CloudDownload, downloads.size),
+                            Triple("Images", Icons.Outlined.Image, downloadCounts["Images"] ?: 0),
+                            Triple("Videos", Icons.Outlined.Videocam, downloadCounts["Videos"] ?: 0),
+                            Triple("Audio", Icons.Outlined.GraphicEq, downloadCounts["Audio"] ?: 0),
+                            Triple("Docs", Icons.Outlined.Description, downloadCounts["Docs"] ?: 0),
+                            Triple("Files", Icons.Outlined.InsertDriveFile, downloadCounts["Files"] ?: 0)
+                        ).filter { it.first == "All" || it.third > 0 || selectedDownloadType == it.first }
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState())
+                                .padding(horizontal = Space.md),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            filterItems.forEach { (label, icon, count) ->
+                                val selected = selectedDownloadType == label
+                                val bg = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerLow
+                                val fg = if (selected) contrastOn(bg) else MaterialTheme.colorScheme.onSurface
+                                Surface(
+                                    shape = RoundedCornerShape(99.dp),
+                                    color = bg,
+                                    modifier = Modifier
+                                        .height(34.dp)
+                                        .border(
+                                            width = 0.75.dp,
+                                            color = if (selected) bg else MaterialTheme.colorScheme.outlineVariant,
+                                            shape = RoundedCornerShape(99.dp)
+                                        )
+                                        .clip(RoundedCornerShape(99.dp))
+                                        .clickable { selectedDownloadType = label }
+                                        .testTag("download_filter_${label.lowercase()}")
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(14.dp))
+                                        Text(
+                                            text = "$label ($count)",
+                                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                                            color = fg,
+                                            maxLines = 1
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
                     Spacer(Modifier.height(Space.sm))
                 }
 

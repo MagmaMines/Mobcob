@@ -34,10 +34,15 @@ object SecurityScanner {
         "metamask", "seed-phrase", "crypto-airdrop", "urgent-suspend"
     )
     private val TRUSTED_BRAND_DOMAINS = setOf(
-        "google.com", "youtube.com", "apple.com", "microsoft.com",
-        "github.com", "paypal.com", "amazon.com", "netflix.com",
-        "wikipedia.org", "mozilla.org", "duckduckgo.com", "brave.com",
-        "translate.google.com", "startpage.com", "bing.com"
+        "google.com", "accounts.google.com", "youtube.com", "apple.com", "icloud.com",
+        "microsoft.com", "microsoftonline.com", "live.com", "office.com", "office365.com",
+        "outlook.com", "windows.net", "azure.com", "msn.com", "bing.com",
+        "github.com", "githubassets.com", "githubusercontent.com", "gitlab.com",
+        "paypal.com", "amazon.com", "netflix.com", "stripe.com",
+        "wikipedia.org", "mozilla.org", "mozilla.net", "firefox.com",
+        "duckduckgo.com", "brave.com", "startpage.com", "cloudflare.com",
+        "stackblitz.com", "webcontainer.io", "webcontainers.io", "vercel.app", "netlify.app",
+        "reddit.com", "discord.com", "twitch.tv", "spotify.com", "openai.com"
     )
     private val TRACKING_PARAMS = setOf(
         "fbclid", "gclid", "dclid", "msclkid", "ttclid", "yclid",
@@ -210,10 +215,10 @@ object SecurityScanner {
             }
         }
 
-        if (trimmed.length > 260 && rawLower.contains("%")) {
+        if (trimmed.length > 600 && Regex("%[0-9a-f]{2}").findAll(rawLower).count() >= 12) {
             score += 2
-            reasons.add("Heavily percent-encoded long URL often used to evade filters.")
-            tags.add("Obfuscated URL")
+            reasons.add("Very long heavily encoded URL (unusual encoding pattern).")
+            tags.add("Encoded URL")
         }
 
         val queryKeys = runCatching { uri?.queryParameterNames.orEmpty() }.getOrDefault(emptySet())
@@ -239,8 +244,8 @@ object SecurityScanner {
         }
 
         return when {
-            score >= 4 -> SecurityAssessment(RiskLevel.DANGER, "High risk link detected", reasons, tags)
-            score >= 2 -> SecurityAssessment(RiskLevel.CAUTION, "Suspicious pattern · Sandbox recommended", reasons, tags)
+            score >= 4 -> SecurityAssessment(RiskLevel.DANGER, "Caution: possible phishing or unsafe link", reasons, tags)
+            score >= 2 -> SecurityAssessment(RiskLevel.CAUTION, "Unusual link pattern detected", reasons, tags)
             else -> SecurityAssessment(RiskLevel.SAFE, "Connection looks safe", reasons, tags)
         }
     }

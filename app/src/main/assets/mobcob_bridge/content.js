@@ -213,6 +213,94 @@
         text = "";
       }
       send({ type: "evalResult", id: id, result: text });
+      return;
+    }
+    if (msg.type === "desktopInput") {
+      try {
+        const action = String(msg.action || "");
+        const vw = Math.max(window.innerWidth || 1, 1);
+        const vh = Math.max(window.innerHeight || 1, 1);
+        const nx = Math.min(Math.max(Number(msg.x || 0.5), 0), 1);
+        const ny = Math.min(Math.max(Number(msg.y || 0.5), 0), 1);
+        const cx = Math.round(nx * vw);
+        const cy = Math.round(ny * vh);
+        const target = document.elementFromPoint(cx, cy) || document.activeElement || document.body || document.documentElement;
+        if (action === "move") {
+          target.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, clientX: cx, clientY: cy, pointerType: "mouse" }));
+          target.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, cancelable: true, clientX: cx, clientY: cy, view: window }));
+        } else if (action === "click") {
+          const btn = Number(msg.button || 0);
+          target.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, cancelable: true, clientX: cx, clientY: cy, button: btn, pointerType: "mouse" }));
+          target.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, clientX: cx, clientY: cy, button: btn, view: window }));
+          target.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, clientX: cx, clientY: cy, button: btn, pointerType: "mouse" }));
+          target.dispatchEvent(new MouseEvent("mouseup", { bubbles: true, cancelable: true, clientX: cx, clientY: cy, button: btn, view: window }));
+          if (btn === 2) {
+            target.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: cx, clientY: cy, button: 2, view: window }));
+          } else {
+            if (typeof target.focus === "function") target.focus();
+            target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX: cx, clientY: cy, button: 0, view: window }));
+          }
+        } else if (action === "scroll") {
+          const dy = Number(msg.dy || 0);
+          const dx = Number(msg.dx || 0);
+          target.dispatchEvent(new WheelEvent("wheel", { bubbles: true, cancelable: true, clientX: cx, clientY: cy, deltaX: dx, deltaY: dy }));
+          if (Math.abs(dy) > 0 || Math.abs(dx) > 0) {
+            window.scrollBy({ left: dx, top: dy, behavior: "auto" });
+          }
+        } else if (action === "key") {
+          const key = String(msg.key || "");
+          const code = String(msg.code || key);
+          const keyCode = Number(msg.keyCode || 0);
+          const ctrlKey = !!msg.ctrl;
+          const altKey = !!msg.alt;
+          const shiftKey = !!msg.shift;
+          const metaKey = !!msg.meta;
+          const el = document.activeElement || target || document.body || document.documentElement;
+          const init = {
+            key: key,
+            code: code,
+            keyCode: keyCode,
+            which: keyCode,
+            ctrlKey: ctrlKey,
+            altKey: altKey,
+            shiftKey: shiftKey,
+            metaKey: metaKey,
+            bubbles: true,
+            cancelable: true
+          };
+          el.dispatchEvent(new KeyboardEvent("keydown", init));
+          if (key.length === 1 && !ctrlKey && !altKey && !metaKey) {
+            el.dispatchEvent(new KeyboardEvent("keypress", init));
+            const tag = (el.tagName || "").toLowerCase();
+            if ((tag === "input" || tag === "textarea") && !el.readOnly && !el.disabled) {
+              const s = el.selectionStart != null ? el.selectionStart : el.value.length;
+              const e = el.selectionEnd != null ? el.selectionEnd : el.value.length;
+              el.value = el.value.slice(0, s) + key + el.value.slice(e);
+              el.selectionStart = el.selectionEnd = s + key.length;
+              el.dispatchEvent(new Event("input", { bubbles: true }));
+            } else if (el.isContentEditable) {
+              try { document.execCommand("insertText", false, key); } catch (ex) {}
+            }
+          } else if (key === "Backspace") {
+            const tag = (el.tagName || "").toLowerCase();
+            if ((tag === "input" || tag === "textarea") && !el.readOnly && !el.disabled) {
+              const s = el.selectionStart != null ? el.selectionStart : el.value.length;
+              const e = el.selectionEnd != null ? el.selectionEnd : el.value.length;
+              if (s !== e) {
+                el.value = el.value.slice(0, s) + el.value.slice(e);
+                el.selectionStart = el.selectionEnd = s;
+              } else if (s > 0) {
+                el.value = el.value.slice(0, s - 1) + el.value.slice(e);
+                el.selectionStart = el.selectionEnd = s - 1;
+              }
+              el.dispatchEvent(new Event("input", { bubbles: true }));
+            }
+          } else if (key === "Enter" && (el.tagName || "").toLowerCase() === "input" && el.form) {
+            try { el.form.requestSubmit ? el.form.requestSubmit() : el.form.submit(); } catch (ex) {}
+          }
+          el.dispatchEvent(new KeyboardEvent("keyup", init));
+        }
+      } catch (e) {}
     }
   }
 

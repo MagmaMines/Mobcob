@@ -338,15 +338,15 @@ data class BrowserSettings(
     val thirdPartyCookies: Boolean = false,
     val httpsOnlyMode: Boolean = true, // HTTPS-Only by default (localhost allowed)
     val doNotTrack: Boolean = true,
-    val blockPopups: Boolean = true,
+    val blockPopups: Boolean = false,
     val blockAutoplay: Boolean = true,
     val webrtcPrivacyMode: Boolean = true,
     val dohEnabled: Boolean = true,
     val dohProviderUrl: String = "https://mozilla.cloudflare-dns.com/dns-query",
     val fingerprintShield: Boolean = true,
     val blockWifiConnectionApi: Boolean = true,
-    val autoSandboxSuspiciousUrls: Boolean = true,
-    val askBeforeUnsafeUrl: Boolean = true,
+    val autoSandboxSuspiciousUrls: Boolean = false,
+    val askBeforeUnsafeUrl: Boolean = false,
     val adBlockerEnabled: Boolean = true,
     val trackerShield: Boolean = true,
     val offlineFirstMode: Boolean = false,
@@ -394,7 +394,12 @@ data class BrowserSettings(
     val blockLocalNetworkAccess: Boolean = true,
     val customProxyRule: String = "",
     val blockPrivateScreenshots: Boolean = true,
-    val bounceTrackingMitigation: Boolean = true
+    val bounceTrackingMitigation: Boolean = true,
+    val pullToRefreshEnabled: Boolean = false,
+    val searchBarGradientMatch: Boolean = true,
+    val searchBarCustomColorHex: Long = 0L,
+    val experimentalDesktopControls: Boolean = false,
+    val customSandboxSites: Set<String> = emptySet()
 )
 
 enum class WebJsDialogKind { ALERT, CONFIRM, PROMPT, BEFORE_UNLOAD }

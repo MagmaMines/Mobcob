@@ -172,6 +172,25 @@ fun StartPage(
     } else {
         MaterialTheme.colorScheme.surface.copy(alpha = 0.90f)
     }
+    val customSearchTint = if (settings.searchBarCustomColorHex != 0L) {
+        Color(settings.searchBarCustomColorHex)
+    } else null
+    val gradientStartLight = androidx.compose.ui.graphics.lerp(Color(settings.wallpaperGradientStartHex), Color.White, 0.30f)
+    val gradientEndLight = androidx.compose.ui.graphics.lerp(Color(settings.wallpaperGradientEndHex), Color.White, 0.30f)
+    val searchPillBrush = when {
+        isPrivate -> null
+        customSearchTint != null -> Brush.horizontalGradient(
+            listOf(
+                androidx.compose.ui.graphics.lerp(customSearchTint, Color.White, 0.30f).copy(alpha = 0.94f),
+                androidx.compose.ui.graphics.lerp(customSearchTint, Color.White, 0.42f).copy(alpha = 0.94f)
+            )
+        )
+        settings.searchBarGradientMatch && !isPrivate && settings.homepageWallpaper != HomepageWallpaper.NONE.id ->
+            Brush.horizontalGradient(
+                listOf(gradientStartLight.copy(alpha = 0.92f), gradientEndLight.copy(alpha = 0.92f))
+            )
+        else -> null
+    }
     val glassPill = if (hasRichWallpaper) {
         MaterialTheme.colorScheme.surface.copy(alpha = 0.94f)
     } else {
@@ -248,7 +267,7 @@ fun StartPage(
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
                     // Vibrant, compact top identity strip
-                    StaggeredEntrance(index = 0) {
+                    StaggeredEntrance(index = 0, animateOnceKey = "start_header") {
                         Row(
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -361,7 +380,7 @@ fun StartPage(
                     }
 
                     // Crisp mobile hero + glowing search command pill
-                    StaggeredEntrance(index = 1) {
+                    StaggeredEntrance(index = 1, animateOnceKey = "start_search") {
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -425,7 +444,7 @@ fun StartPage(
                             )
                             Surface(
                                 shape = RoundedCornerShape(23.dp),
-                                color = glassPill,
+                                color = if (searchPillBrush != null) Color.Transparent else glassPill,
                                 shadowElevation = if (isSearchBarPressed) 3.dp else 8.dp,
                                 modifier = Modifier
                                     .fillMaxWidth()
@@ -436,6 +455,10 @@ fun StartPage(
                                         scaleY = searchBarScale
                                     }
                                     .clip(RoundedCornerShape(23.dp))
+                                    .then(
+                                        if (searchPillBrush != null) Modifier.background(searchPillBrush, RoundedCornerShape(23.dp))
+                                        else Modifier
+                                    )
                                     .border(
                                         width = if (isSearchBarPressed) 1.8.dp else 1.35.dp,
                                         brush = Brush.horizontalGradient(
@@ -537,7 +560,7 @@ fun StartPage(
                                     Text(
                                         text = stringResource(R.string.omnibox_placeholder),
                                         style = MaterialTheme.typography.bodyMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        color = if (searchPillBrush != null) Color(0xFF0F172A).copy(alpha = 0.80f) else MaterialTheme.colorScheme.onSurfaceVariant,
                                         maxLines = 1,
                                         overflow = TextOverflow.Ellipsis,
                                         modifier = Modifier.weight(1f)
@@ -621,7 +644,7 @@ fun StartPage(
                     }
 
                     // Draggable & Deletable Shortcuts Grid (floating squircles — no clunky card walls)
-                    StaggeredEntrance(index = 2) {
+                    StaggeredEntrance(index = 2, animateOnceKey = "start_shortcuts") {
                         Column(
                             modifier = Modifier.fillMaxWidth(),
                             verticalArrangement = Arrangement.spacedBy(Space.item)
@@ -915,7 +938,7 @@ fun StartPage(
 
                     // Jump Back In — Recent Sites (Arc / Chrome most-used quick resume)
                     if (!isPrivate && recentUnique.isNotEmpty()) {
-                        StaggeredEntrance(index = 3) {
+                        StaggeredEntrance(index = 3, animateOnceKey = "start_recent") {
                             Column(
                                 modifier = Modifier.fillMaxWidth(),
                                 verticalArrangement = Arrangement.spacedBy(Space.sm)
@@ -960,7 +983,7 @@ fun StartPage(
                     }
 
                     // Vibrant color-coded quick-access pills
-                    StaggeredEntrance(index = 4) {
+                    StaggeredEntrance(index = 4, animateOnceKey = "start_tools") {
                         Row(
                             modifier = Modifier
                                 .fillMaxWidth()

@@ -15,9 +15,11 @@ import com.example.data.JsPolicy
 import com.example.data.PageErrorKind
 import com.example.data.PageErrorState
 import com.example.data.SiteCertificateInfo
+import android.app.Activity
 import org.json.JSONArray
 import org.json.JSONObject
 import org.mozilla.geckoview.AllowOrDeny
+import org.mozilla.geckoview.BasicSelectionActionDelegate
 import org.mozilla.geckoview.ContentBlocking
 import org.mozilla.geckoview.GeckoResult
 import org.mozilla.geckoview.GeckoSession
@@ -198,6 +200,59 @@ object GeckoSessionFactory {
             }
         }
         entry.attachedViewRef = java.lang.ref.WeakReference(geckoView)
+        val act = findActivity(geckoView.context)
+        if (act != null) {
+            attachSelectionDelegate(entry, act)
+        }
+    }
+
+    private fun findActivity(context: Context): Activity? {
+        var ctx = context
+        while (ctx is android.content.ContextWrapper) {
+            if (ctx is Activity) return ctx
+            ctx = ctx.baseContext
+        }
+        return null
+    }
+
+    fun attachSelectionDelegate(entry: GeckoTabEntry, activity: Activity) {
+        if (entry.isDestroyed) return
+        val current = entry.session.selectionActionDelegate
+        if (current is MobcobSelectionActionDelegate && current.hostActivityRef.get() === activity) {
+            return
+        }
+        entry.session.selectionActionDelegate = MobcobSelectionActionDelegate(activity, entry)
+    }
+
+    private class MobcobSelectionActionDelegate(
+        activity: Activity,
+        private val entry: GeckoTabEntry
+    ) : BasicSelectionActionDelegate(activity, false) {
+        val hostActivityRef = java.lang.ref.WeakReference(activity)
+
+        override fun onShowActionRequest(
+            session: GeckoSession,
+            selection: GeckoSession.SelectionActionDelegate.Selection
+        ) {
+            entry.lastSelectionText = selection.text.orEmpty()
+            super.onShowActionRequest(session, selection)
+        }
+
+        override fun onHideAction(session: GeckoSession, reason: Int) {
+            if (reason == GeckoSession.SelectionActionDelegate.HIDE_REASON_NO_SELECTION) {
+                entry.lastSelectionText = ""
+            }
+            super.onHideAction(session, reason)
+        }
+    }
+
+    fun sendDesktopInput(entry: GeckoTabEntry, payload: JSONObject): Boolean {
+        if (entry.isDestroyed) return false
+        val port = entry.bridgePort ?: return false
+        return runCatching {
+            port.postMessage(payload)
+            true
+        }.getOrDefault(false)
     }
 
     private fun resolveEffectiveJs(
@@ -734,20 +789,8 @@ object GeckoSessionFactory {
             }
         }
 
-        entry.session.selectionActionDelegate = object : GeckoSession.SelectionActionDelegate {
-            override fun onShowActionRequest(
-                session: GeckoSession,
-                selection: GeckoSession.SelectionActionDelegate.Selection
-            ) {
-                entry.lastSelectionText = selection.text.orEmpty()
-            }
-
-            override fun onHideAction(session: GeckoSession, reason: Int) {
-                if (reason == GeckoSession.SelectionActionDelegate.HIDE_REASON_NO_SELECTION) {
-                    entry.lastSelectionText = ""
-                }
-            }
-        }
+        // Native Android Copy/Cut/Paste/Select All menu is wired via BasicSelectionActionDelegate
+        // in attachSessionSafely() once the Activity-backed GeckoView attaches.
 
         entry.session.permissionDelegate = object : GeckoSession.PermissionDelegate {
             override fun onAndroidPermissionsRequest(

@@ -98,6 +98,8 @@ import com.example.ui.theme.Space
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
+private val animatedEntranceKeys = mutableSetOf<String>()
+
 /**
  * Staggered spring entrance animation for cards, settings groups, and menu rows.
  */
@@ -105,11 +107,20 @@ import kotlinx.coroutines.launch
 fun StaggeredEntrance(
     index: Int,
     modifier: Modifier = Modifier,
+    animateOnceKey: String? = null,
     content: @Composable () -> Unit
 ) {
-    val alpha = remember { Animatable(0f) }
-    val offsetY = remember { Animatable(22f) }
-    LaunchedEffect(index) {
+    val alreadyShown = remember(animateOnceKey) {
+        animateOnceKey != null && animatedEntranceKeys.contains(animateOnceKey)
+    }
+    val alpha = remember { Animatable(if (alreadyShown) 1f else 0f) }
+    val offsetY = remember { Animatable(if (alreadyShown) 0f else 22f) }
+    LaunchedEffect(index, animateOnceKey) {
+        if (alreadyShown) {
+            alpha.snapTo(1f)
+            offsetY.snapTo(0f)
+            return@LaunchedEffect
+        }
         delay((index.coerceAtMost(8) * 32L))
         launch { alpha.animateTo(1f, tween(260, easing = FastOutSlowInEasing)) }
         launch {
@@ -117,6 +128,9 @@ fun StaggeredEntrance(
                 0f,
                 spring(dampingRatio = 0.72f, stiffness = 420f)
             )
+        }
+        if (animateOnceKey != null) {
+            animatedEntranceKeys.add(animateOnceKey)
         }
     }
     Box(

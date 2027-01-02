@@ -92,7 +92,6 @@ object PrivacyShieldEngine {
             blockHardwareApis = true,
             letterboxingEnabled = false,
             blockAutoplay = true,
-            blockPopups = true,
             fingerprintShield = true
         )
         PrivacyPreset.LOCKDOWN -> current.copy(
@@ -113,7 +112,6 @@ object PrivacyShieldEngine {
             blockHardwareApis = true,
             letterboxingEnabled = true,
             blockAutoplay = true,
-            blockPopups = true,
             fingerprintShield = true,
             wipeCookiesOnExit = true
         )
