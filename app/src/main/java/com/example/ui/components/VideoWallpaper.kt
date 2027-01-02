@@ -363,8 +363,9 @@ fun VideoWallpaperView(
 
     DisposableEffect(videoFile.absolutePath) {
         val tv = textureViewRef
-        if (tv != null && tv.isAvailable && tv.surfaceTexture != null) {
-            prepareInto(tv, tv.surfaceTexture!!)
+        val st = tv?.surfaceTexture
+        if (tv != null && tv.isAvailable && st != null) {
+            prepareInto(tv, st)
         }
         onDispose {
             releasePlayer()

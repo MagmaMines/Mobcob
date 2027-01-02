@@ -52,6 +52,7 @@ import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -174,6 +175,7 @@ fun DevToolsSheet(
                             color = bg,
                             shadowElevation = if (selected) 3.dp else 0.dp,
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .height(40.dp)
                                 .border(
                                     width = if (selected) 0.dp else 0.75.dp,
@@ -221,6 +223,7 @@ fun DevToolsSheet(
                                             shape = RoundedCornerShape(99.dp),
                                             color = chipBg,
                                             modifier = Modifier
+                                                .minimumInteractiveComponentSize()
                                                 .height(34.dp)
                                                 .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f), RoundedCornerShape(99.dp))
                                                 .clip(RoundedCornerShape(99.dp))

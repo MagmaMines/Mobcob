@@ -47,7 +47,7 @@ object GeckoEngineInfo {
     const val MESSAGE_APP_NAME = "mobcob"
     const val CONTEXT_SANDBOX = "mobcob_sandbox"
     private const val WEB_NOTIF_CHANNEL_ID = "mobcob_web_notifications"
-    private const val PREF_BRANCH_USER = 1
+    private val unsafePrefsCleared = AtomicBoolean(false)
 
     @Volatile
     private var serviceWorkerOpenWindowHandler: ((String) -> GeckoResult<GeckoSession>)? = null
@@ -179,61 +179,74 @@ object GeckoEngineInfo {
             Log.w(TAG, "Deferred GeckoRuntimeSettings init: ${err.message}")
         }
         runtime = created
-        created.delegate = object : GeckoRuntime.Delegate {
-            override fun onShutdown() {
-                runtime = null
-                bridgeExtension = null
-                lastSettingsKey = null
-                lastAppliedProxy = null
+        runCatching {
+            created.delegate = object : GeckoRuntime.Delegate {
+                override fun onShutdown() {
+                    runtime = null
+                    bridgeExtension = null
+                    lastSettingsKey = null
+                    lastAppliedProxy = null
+                }
             }
+        }.onFailure { err ->
+            Log.w(TAG, "GeckoRuntime delegate skipped: ${err.message}")
         }
-        ensureWebNotificationChannel(appCtx)
-        created.setWebNotificationDelegate(object : WebNotificationDelegate {
-            override fun onShowNotification(notification: WebNotification) {
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                    ContextCompat.checkSelfPermission(appCtx, Manifest.permission.POST_NOTIFICATIONS)
-                    != PackageManager.PERMISSION_GRANTED
-                ) {
-                    notification.dismiss()
-                    return
+        runCatching {
+            ensureWebNotificationChannel(appCtx)
+            created.setWebNotificationDelegate(object : WebNotificationDelegate {
+                override fun onShowNotification(notification: WebNotification) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(appCtx, Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED
+                    ) {
+                        notification.dismiss()
+                        return
+                    }
+                    ensureWebNotificationChannel(appCtx)
+                    val notifId = (notification.tag.orEmpty().ifBlank { notification.source ?: notification.title.orEmpty() }).hashCode()
+                    val titleText = if (notification.privateBrowsing) "Private site notification" else notification.title.orEmpty().ifBlank { "Website notification" }
+                    val bodyText = if (notification.privateBrowsing) "Hidden in private browsing" else notification.text.orEmpty()
+                    val builder = NotificationCompat.Builder(appCtx, WEB_NOTIF_CHANNEL_ID)
+                        .setSmallIcon(android.R.drawable.ic_dialog_info)
+                        .setContentTitle(titleText)
+                        .setContentText(bodyText)
+                        .setAutoCancel(true)
+                        .setSilent(notification.silent)
+                        .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+                    runCatching {
+                        NotificationManagerCompat.from(appCtx).notify(notifId, builder.build())
+                        notification.show()
+                    }.onFailure {
+                        notification.dismiss()
+                    }
                 }
-                ensureWebNotificationChannel(appCtx)
-                val notifId = (notification.tag.orEmpty().ifBlank { notification.source ?: notification.title.orEmpty() }).hashCode()
-                val titleText = if (notification.privateBrowsing) "Private site notification" else notification.title.orEmpty().ifBlank { "Website notification" }
-                val bodyText = if (notification.privateBrowsing) "Hidden in private browsing" else notification.text.orEmpty()
-                val builder = NotificationCompat.Builder(appCtx, WEB_NOTIF_CHANNEL_ID)
-                    .setSmallIcon(android.R.drawable.ic_dialog_info)
-                    .setContentTitle(titleText)
-                    .setContentText(bodyText)
-                    .setAutoCancel(true)
-                    .setSilent(notification.silent)
-                    .setPriority(NotificationCompat.PRIORITY_DEFAULT)
-                runCatching {
-                    NotificationManagerCompat.from(appCtx).notify(notifId, builder.build())
-                    notification.show()
-                }.onFailure {
-                    notification.dismiss()
-                }
-            }
 
-            override fun onCloseNotification(notification: WebNotification) {
-                val notifId = (notification.tag.orEmpty().ifBlank { notification.source ?: notification.title.orEmpty() }).hashCode()
-                runCatching { NotificationManagerCompat.from(appCtx).cancel(notifId) }
-            }
-        })
-        created.setServiceWorkerDelegate(object : GeckoRuntime.ServiceWorkerDelegate {
-            override fun onOpenWindow(url: String): GeckoResult<GeckoSession> {
-                val handler = serviceWorkerOpenWindowHandler
-                if (handler != null) {
-                    return handler(url)
+                override fun onCloseNotification(notification: WebNotification) {
+                    val notifId = (notification.tag.orEmpty().ifBlank { notification.source ?: notification.title.orEmpty() }).hashCode()
+                    runCatching { NotificationManagerCompat.from(appCtx).cancel(notifId) }
                 }
-                val fallback = GeckoSession()
-                fallback.open(created)
-                fallback.loadUri(url)
-                return GeckoResult.fromValue(fallback)
-            }
-        })
-        ensureBridgeExtension(created)
+            })
+        }.onFailure { err ->
+            Log.w(TAG, "WebNotificationDelegate skipped: ${err.message}")
+        }
+        runCatching {
+            created.setServiceWorkerDelegate(object : GeckoRuntime.ServiceWorkerDelegate {
+                override fun onOpenWindow(url: String): GeckoResult<GeckoSession> {
+                    val handler = serviceWorkerOpenWindowHandler
+                    if (handler != null) {
+                        return handler(url)
+                    }
+                    val fallback = GeckoSession()
+                    fallback.open(created)
+                    fallback.loadUri(url)
+                    return GeckoResult.fromValue(fallback)
+                }
+            })
+        }.onFailure { err ->
+            Log.w(TAG, "ServiceWorkerDelegate skipped: ${err.message}")
+        }
+        runCatching { ensureBridgeExtension(created) }
+            .onFailure { err -> Log.w(TAG, "Bridge extension init deferred: ${err.message}") }
         mainHandler.post { applySettings(initialSettings) }
         return created
     }
@@ -433,27 +446,40 @@ object GeckoEngineInfo {
             Log.w(TAG, "Failed updating GeckoRuntimeSettings: ${err.message}")
         }
 
-        // Apply native Gecko GPU, WebGPU, WebRender, WASM, Storage, HTTP/3 & privacy prefs safely.
-        // Each pref runs in its own runCatching so an unsupported flag on a build never blocks the rest.
+        // Apply native Gecko W3C, WASM, Storage, HTTP/3 & privacy prefs safely on the USER branch.
+        // We deliberately do NOT force GPU/WebRender/compositor/WebGPU overrides so GeckoView uses
+        // hardware-safe auto-detection and never crashes the compositor on emulators or mobile GPUs.
         mainHandler.post {
-            fun setBool(pref: String, value: Boolean) {
-                runCatching { GeckoPreferenceController.setGeckoPref(pref, value, PREF_BRANCH_USER) }
-                    .onFailure { Log.w(TAG, "Skipped Gecko bool pref $pref: ${it.message}") }
-            }
-            fun setInt(pref: String, value: Int) {
-                runCatching { GeckoPreferenceController.setGeckoPref(pref, value, PREF_BRANCH_USER) }
-                    .onFailure { Log.w(TAG, "Skipped Gecko int pref $pref: ${it.message}") }
+            if (unsafePrefsCleared.compareAndSet(false, true)) {
+                val forcedGpuPrefs = listOf(
+                    "dom.webgpu.enabled",
+                    "dom.webgpu.workers.enabled",
+                    "dom.webgpu.service-workers.enabled",
+                    "gfx.webrender.all",
+                    "gfx.webrender.compositor",
+                    "layers.acceleration.force-enabled",
+                    "gfx.canvas.accelerated",
+                    "webgl.force-enabled"
+                )
+                forcedGpuPrefs.forEach { pref ->
+                    runCatching {
+                        GeckoPreferenceController.clearGeckoUserPref(pref)
+                            .exceptionally { _ -> GeckoResult.fromValue(null) }
+                    }
+                }
             }
 
-            // Hardware GPU Rendering, WebRender Compositor & Native W3C WebGPU
-            setBool("dom.webgpu.enabled", true)
-            setBool("gfx.webrender.all", true)
-            setBool("gfx.webrender.compositor", true)
-            setBool("layers.acceleration.force-enabled", true)
-            setBool("gfx.canvas.accelerated", true)
-            setBool("webgl.force-enabled", true)
+            val branch = GeckoPreferenceController.PREF_BRANCH_USER
+            val batch = mutableListOf<GeckoPreferenceController.SetGeckoPreference<*>>()
+            fun setBool(pref: String, value: Boolean) {
+                batch.add(GeckoPreferenceController.SetGeckoPreference.setBoolPref(pref, value, branch))
+            }
+            fun setInt(pref: String, value: Int) {
+                batch.add(GeckoPreferenceController.SetGeckoPreference.setIntPref(pref, value, branch))
+            }
+
+            // Graphics, Audio & Speech (hardware-safe — no forced compositor overrides)
             setBool("webgl.enable-webgl2", true)
-            setBool("media.hardware-video-decoding.enabled", true)
             setBool("dom.webaudio.enabled", true)
             setBool("media.webspeech.synth.enabled", true)
 
@@ -526,7 +552,6 @@ object GeckoEngineInfo {
             setBool("layout.css.anchor-positioning.enabled", true)
             setBool("layout.css.individual-transform.enabled", true)
             setBool("svg.context-properties.content.enabled", true)
-            setBool("javascript.options.experimental.temporal", true)
             setBool("media.webspeech.recognition.enable", true)
 
             // Top-level Mozilla-supported W3C CSS Level 4/5 & Layout Standards
@@ -549,15 +574,12 @@ object GeckoEngineInfo {
             setBool("javascript.options.wasm_tail_calls", true)
             setBool("javascript.options.wasm_relaxed_simd", true)
             setBool("javascript.options.wasm_exceptions", true)
-            setBool("javascript.options.wasm_memory64", true)
             setBool("javascript.options.wasm_multi_memory", true)
             setBool("javascript.options.wasm_extended_const", true)
 
             // Top-level W3C Media, WebCodecs, WebXR, DOM, Security & Networking
             setBool("dom.media.webcodecs.enabled", true)
             setBool("dom.media.mediasession.enabled", true)
-            setBool("dom.vr.enabled", true)
-            setBool("dom.vr.webxr.enabled", true)
             setBool("media.mediasource.enabled", true)
             setBool("media.eme.enabled", true)
             setBool("media.videocontrols.picture-in-picture.enabled", true)
@@ -589,7 +611,6 @@ object GeckoEngineInfo {
             setBool("media.ogg.enabled", true)
             setBool("media.opus.enabled", true)
             setBool("image.avif.enabled", true)
-            setBool("image.jxl.enabled", true)
             setBool("image.webp.enabled", true)
             setBool("layout.css.font-palette.enabled", true)
             setBool("layout.css.color-mix.enabled", true)
@@ -605,13 +626,9 @@ object GeckoEngineInfo {
             setBool("dom.workers.sharedWorkers.enabled", true)
             setBool("dom.enable_performance_paint_timing", true)
             setBool("dom.enable_performance_event_timing", true)
-            setBool("javascript.options.decorators", true)
-            setBool("javascript.options.explicit_resource_management", true)
             setBool("network.cookie.CHIPS.enabled", true)
 
-            // Final Mozilla-supported W3C WebGPU Workers, SW Preload, Perf, ShadowDOM, Forms & SVG prefs
-            setBool("dom.webgpu.workers.enabled", true)
-            setBool("dom.webgpu.service-workers.enabled", true)
+            // Final Mozilla-supported W3C SW Preload, Perf, ShadowDOM, Forms & SVG prefs
             setBool("dom.serviceWorkers.navigationPreload.enabled", true)
             setBool("dom.enable_performance_longtask", true)
             setBool("dom.enable_performance_largest_contentful_paint", true)
@@ -634,6 +651,16 @@ object GeckoEngineInfo {
             setBool("dom.element.shadowroot.clonable.enabled", true)
             setBool("dom.element.shadowroot.serializable.enabled", true)
 
+            runCatching {
+                GeckoPreferenceController.setGeckoPrefs(batch)
+                    .exceptionally { err ->
+                        Log.w(TAG, "Batch Gecko pref update skipped: ${err?.message}")
+                        GeckoResult.fromValue(null)
+                    }
+            }.onFailure { err ->
+                Log.w(TAG, "Batch Gecko prefs unavailable: ${err.message}")
+            }
+
             applyProxyOverride(cfg.customProxyRule)
         }
     }
@@ -645,15 +672,19 @@ object GeckoEngineInfo {
             lastAppliedProxy = normalized
             return
         }
+        val branch = GeckoPreferenceController.PREF_BRANCH_USER
         runCatching {
+            val prefs = mutableListOf<GeckoPreferenceController.SetGeckoPreference<*>>()
             if (normalized.isEmpty()) {
-                GeckoPreferenceController.setGeckoPref("network.proxy.type", 5, PREF_BRANCH_USER) // system
-                GeckoPreferenceController.setGeckoPref("network.proxy.socks", "", PREF_BRANCH_USER)
-                GeckoPreferenceController.setGeckoPref("network.proxy.socks_port", 0, PREF_BRANCH_USER)
-                GeckoPreferenceController.setGeckoPref("network.proxy.http", "", PREF_BRANCH_USER)
-                GeckoPreferenceController.setGeckoPref("network.proxy.http_port", 0, PREF_BRANCH_USER)
-                GeckoPreferenceController.setGeckoPref("network.proxy.ssl", "", PREF_BRANCH_USER)
-                GeckoPreferenceController.setGeckoPref("network.proxy.ssl_port", 0, PREF_BRANCH_USER)
+                prefs.add(GeckoPreferenceController.SetGeckoPreference.setIntPref("network.proxy.type", 5, branch)) // system
+                prefs.add(GeckoPreferenceController.SetGeckoPreference.setStringPref("network.proxy.socks", "", branch))
+                prefs.add(GeckoPreferenceController.SetGeckoPreference.setIntPref("network.proxy.socks_port", 0, branch))
+                prefs.add(GeckoPreferenceController.SetGeckoPreference.setStringPref("network.proxy.http", "", branch))
+                prefs.add(GeckoPreferenceController.SetGeckoPreference.setIntPref("network.proxy.http_port", 0, branch))
+                prefs.add(GeckoPreferenceController.SetGeckoPreference.setStringPref("network.proxy.ssl", "", branch))
+                prefs.add(GeckoPreferenceController.SetGeckoPreference.setIntPref("network.proxy.ssl_port", 0, branch))
+                GeckoPreferenceController.setGeckoPrefs(prefs)
+                    .exceptionally { _ -> GeckoResult.fromValue(null) }
                 lastAppliedProxy = ""
                 return
             }
@@ -666,25 +697,29 @@ object GeckoEngineInfo {
                 else -> 8080
             }
             if (host.isBlank()) return
-            GeckoPreferenceController.setGeckoPref("network.proxy.type", 1, PREF_BRANCH_USER) // manual
+            prefs.add(GeckoPreferenceController.SetGeckoPreference.setIntPref("network.proxy.type", 1, branch)) // manual
             if (scheme.startsWith("socks")) {
-                GeckoPreferenceController.setGeckoPref("network.proxy.socks", host, PREF_BRANCH_USER)
-                GeckoPreferenceController.setGeckoPref("network.proxy.socks_port", port, PREF_BRANCH_USER)
-                GeckoPreferenceController.setGeckoPref(
-                    "network.proxy.socks_version",
-                    if (scheme == "socks4") 4 else 5,
-                    PREF_BRANCH_USER
+                prefs.add(GeckoPreferenceController.SetGeckoPreference.setStringPref("network.proxy.socks", host, branch))
+                prefs.add(GeckoPreferenceController.SetGeckoPreference.setIntPref("network.proxy.socks_port", port, branch))
+                prefs.add(
+                    GeckoPreferenceController.SetGeckoPreference.setIntPref(
+                        "network.proxy.socks_version",
+                        if (scheme == "socks4") 4 else 5,
+                        branch
+                    )
                 )
-                GeckoPreferenceController.setGeckoPref("network.proxy.socks_remote_dns", true, PREF_BRANCH_USER)
-                GeckoPreferenceController.setGeckoPref("network.proxy.http", "", PREF_BRANCH_USER)
-                GeckoPreferenceController.setGeckoPref("network.proxy.ssl", "", PREF_BRANCH_USER)
+                prefs.add(GeckoPreferenceController.SetGeckoPreference.setBoolPref("network.proxy.socks_remote_dns", true, branch))
+                prefs.add(GeckoPreferenceController.SetGeckoPreference.setStringPref("network.proxy.http", "", branch))
+                prefs.add(GeckoPreferenceController.SetGeckoPreference.setStringPref("network.proxy.ssl", "", branch))
             } else {
-                GeckoPreferenceController.setGeckoPref("network.proxy.http", host, PREF_BRANCH_USER)
-                GeckoPreferenceController.setGeckoPref("network.proxy.http_port", port, PREF_BRANCH_USER)
-                GeckoPreferenceController.setGeckoPref("network.proxy.ssl", host, PREF_BRANCH_USER)
-                GeckoPreferenceController.setGeckoPref("network.proxy.ssl_port", port, PREF_BRANCH_USER)
-                GeckoPreferenceController.setGeckoPref("network.proxy.socks", "", PREF_BRANCH_USER)
+                prefs.add(GeckoPreferenceController.SetGeckoPreference.setStringPref("network.proxy.http", host, branch))
+                prefs.add(GeckoPreferenceController.SetGeckoPreference.setIntPref("network.proxy.http_port", port, branch))
+                prefs.add(GeckoPreferenceController.SetGeckoPreference.setStringPref("network.proxy.ssl", host, branch))
+                prefs.add(GeckoPreferenceController.SetGeckoPreference.setIntPref("network.proxy.ssl_port", port, branch))
+                prefs.add(GeckoPreferenceController.SetGeckoPreference.setStringPref("network.proxy.socks", "", branch))
             }
+            GeckoPreferenceController.setGeckoPrefs(prefs)
+                .exceptionally { _ -> GeckoResult.fromValue(null) }
             lastAppliedProxy = normalized
         }.onFailure { err ->
             Log.w(TAG, "Proxy preference override failed for '$normalized': ${err.message}")
@@ -806,15 +841,15 @@ object GeckoEngineInfo {
             ),
             EngineCapability(
                 featureId = "webgpu_hardware",
-                label = "WebGPU (Native Flag Enabled)",
+                label = "WebGPU (Driver Auto-Detect)",
                 supported = true,
-                detail = "dom.webgpu.enabled is active natively in GeckoView; actual navigator.gpu availability requires Android Vulkan/GPU driver support."
+                detail = "Uses GeckoView's hardware-safe auto-detection so navigator.gpu activates only on supported Vulkan GPUs without crashing the compositor."
             ),
             EngineCapability(
                 featureId = "webrender_gpu_compositor",
                 label = "WebRender GPU & WebGL2",
                 supported = true,
-                detail = "Hardware-accelerated WebRender compositor, accelerated Canvas2D, forced WebGL2, and hardware video decode enabled."
+                detail = "Hardware-accelerated WebRender compositor and WebGL2 enabled automatically where supported by the GPU driver."
             ),
             EngineCapability(
                 featureId = "wasm_threads_simd",

@@ -32,7 +32,11 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
-        browserViewModel.webViewPool.warmup(applicationContext) { browserViewModel.settings.value }
+        runCatching {
+            browserViewModel.webViewPool.warmup(applicationContext) { browserViewModel.settings.value }
+        }.onFailure { err ->
+            android.util.Log.w("MobcobGecko", "Warmup deferred: ${err.message}")
+        }
         handleIncomingIntent(intent)
 
         setContent {
@@ -156,7 +160,12 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         runCatching {
-            registerReceiver(powerSaveReceiver, IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED))
+            androidx.core.content.ContextCompat.registerReceiver(
+                this,
+                powerSaveReceiver,
+                IntentFilter(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED),
+                androidx.core.content.ContextCompat.RECEIVER_NOT_EXPORTED
+            )
         }
         browserViewModel.refreshNetworkStatus()
         browserViewModel.refreshPowerSaveMode()

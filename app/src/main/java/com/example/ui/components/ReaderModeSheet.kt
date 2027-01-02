@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.speech.tts.TextToSpeech
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
@@ -71,6 +72,7 @@ fun ReaderModeSheet(
     onDismiss: () -> Unit
 ) {
     val context = LocalContext.current
+    BackHandler(onBack = onDismiss)
     var paper by remember { mutableStateOf(ReaderPaper.SEPIA) }
     var fontSizeSp by remember { mutableFloatStateOf(17f) }
     var speechSpeed by remember { mutableFloatStateOf(1.0f) }

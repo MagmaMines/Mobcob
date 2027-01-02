@@ -422,17 +422,25 @@ fun DesktopInputOverlay(
                         Box(
                             modifier = Modifier
                                 .align(Alignment.TopEnd)
-                                .offset(x = 6.dp, y = (-6).dp)
-                                .size(22.dp)
+                                .offset(x = 12.dp, y = (-12).dp)
+                                .minimumInteractiveComponentSize()
+                                .size(48.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.error)
                                 .clickable {
                                     sendReleaseAll()
                                     hudKeys.removeAll { it.id == spec.id }
                                 },
                             contentAlignment = Alignment.Center
                         ) {
-                            Icon(Icons.Rounded.Close, contentDescription = "Remove key", tint = MaterialTheme.colorScheme.onError, modifier = Modifier.size(13.dp))
+                            Box(
+                                modifier = Modifier
+                                    .size(24.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.error),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(Icons.Rounded.Close, contentDescription = "Remove key", tint = MaterialTheme.colorScheme.onError, modifier = Modifier.size(14.dp))
+                            }
                         }
                     }
                 }
@@ -936,6 +944,7 @@ private fun ToggleKey(label: String, active: Boolean, onClick: () -> Unit) {
     val fg = if (active) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface
     Box(
         modifier = Modifier
+            .minimumInteractiveComponentSize()
             .height(38.dp)
             .clip(RoundedCornerShape(9.dp))
             .background(bg)
@@ -961,7 +970,8 @@ private fun ModeTabChip(
         shape = RoundedCornerShape(10.dp),
         color = bg,
         modifier = Modifier
-            .height(34.dp)
+            .minimumInteractiveComponentSize()
+            .height(36.dp)
             .clip(RoundedCornerShape(10.dp))
             .border(1.dp, if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(10.dp))
             .clickable(onClick = onClick)

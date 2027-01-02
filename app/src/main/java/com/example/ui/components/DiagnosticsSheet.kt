@@ -30,6 +30,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -175,6 +176,7 @@ fun DiagnosticsSheet(
                         color = bg,
                         modifier = Modifier
                             .weight(1f)
+                            .minimumInteractiveComponentSize()
                             .height(38.dp)
                             .clip(RoundedCornerShape(99.dp))
                             .bouncePress(pressedScale = 0.95f) {
@@ -231,6 +233,7 @@ fun DiagnosticsSheet(
                             shape = RoundedCornerShape(99.dp),
                             color = bg,
                             modifier = Modifier
+                                .minimumInteractiveComponentSize()
                                 .height(32.dp)
                                 .clip(RoundedCornerShape(99.dp))
                                 .bouncePress(pressedScale = 0.94f) { selectedCategory = cat }

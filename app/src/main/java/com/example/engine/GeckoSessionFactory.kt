@@ -1043,34 +1043,38 @@ object GeckoSessionFactory {
             }
         }
 
-        entry.session.setPictureInPictureDelegate(
-            object : org.mozilla.geckoview.PictureInPictureController.SessionPictureInPicture.Delegate {
-                override fun onEnterPictureInPicture(session: GeckoSession, title: String) {
-                    entry.isInPip = true
-                }
+        runCatching {
+            entry.session.setPictureInPictureDelegate(
+                object : org.mozilla.geckoview.PictureInPictureController.SessionPictureInPicture.Delegate {
+                    override fun onEnterPictureInPicture(session: GeckoSession, title: String) {
+                        entry.isInPip = true
+                    }
 
-                override fun onExitPictureInPicture(session: GeckoSession) {
-                    entry.isInPip = false
+                    override fun onExitPictureInPicture(session: GeckoSession) {
+                        entry.isInPip = false
+                    }
+                }
+            )
+        }.onFailure { err -> Log.w(TAG, "PiP delegate skipped: ${err.message}") }
+
+        runCatching {
+            entry.session.mediaDelegate = object : GeckoSession.MediaDelegate {
+                override fun onRecordingStatusChanged(
+                    session: GeckoSession,
+                    devices: Array<GeckoSession.MediaDelegate.RecordingDevice>
+                ) {
+                    val cam = devices.any {
+                        it.type == GeckoSession.MediaDelegate.RecordingDevice.Type.CAMERA &&
+                            it.status == GeckoSession.MediaDelegate.RecordingDevice.Status.RECORDING
+                    }
+                    val mic = devices.any {
+                        it.type == GeckoSession.MediaDelegate.RecordingDevice.Type.MICROPHONE &&
+                            it.status == GeckoSession.MediaDelegate.RecordingDevice.Status.RECORDING
+                    }
+                    mainHandler.post { callbacks.onRecordingStatusChanged(tabId, cam, mic) }
                 }
             }
-        )
-
-        entry.session.mediaDelegate = object : GeckoSession.MediaDelegate {
-            override fun onRecordingStatusChanged(
-                session: GeckoSession,
-                devices: Array<GeckoSession.MediaDelegate.RecordingDevice>
-            ) {
-                val cam = devices.any {
-                    it.type == GeckoSession.MediaDelegate.RecordingDevice.Type.CAMERA &&
-                        it.status == GeckoSession.MediaDelegate.RecordingDevice.Status.RECORDING
-                }
-                val mic = devices.any {
-                    it.type == GeckoSession.MediaDelegate.RecordingDevice.Type.MICROPHONE &&
-                        it.status == GeckoSession.MediaDelegate.RecordingDevice.Status.RECORDING
-                }
-                mainHandler.post { callbacks.onRecordingStatusChanged(tabId, cam, mic) }
-            }
-        }
+        }.onFailure { err -> Log.w(TAG, "Media delegate skipped: ${err.message}") }
 
         entry.session.printDelegate = object : GeckoSession.PrintDelegate {
             override fun onPrint(pdfStream: InputStream) {
@@ -1079,26 +1083,28 @@ object GeckoSessionFactory {
         }
 
         // CSS :visited selector support with strict Private & Sandbox isolation (zero leakage).
-        entry.session.historyDelegate = object : GeckoSession.HistoryDelegate {
-            override fun onVisited(
-                session: GeckoSession,
-                url: String,
-                lastVisitedURL: String?,
-                flags: Int
-            ): GeckoResult<Boolean> {
-                if (entry.isPrivate || entry.isSandboxed) {
-                    return GeckoResult.fromValue(false)
+        runCatching {
+            entry.session.historyDelegate = object : GeckoSession.HistoryDelegate {
+                override fun onVisited(
+                    session: GeckoSession,
+                    url: String,
+                    lastVisitedURL: String?,
+                    flags: Int
+                ): GeckoResult<Boolean> {
+                    if (entry.isPrivate || entry.isSandboxed) {
+                        return GeckoResult.fromValue(false)
+                    }
+                    return GeckoResult.fromValue(true)
                 }
-                return GeckoResult.fromValue(true)
-            }
 
-            override fun getVisited(
-                session: GeckoSession,
-                urls: Array<String>
-            ): GeckoResult<BooleanArray> {
-                return GeckoResult.fromValue(BooleanArray(urls.size) { false })
+                override fun getVisited(
+                    session: GeckoSession,
+                    urls: Array<String>
+                ): GeckoResult<BooleanArray> {
+                    return GeckoResult.fromValue(BooleanArray(urls.size) { false })
+                }
             }
-        }
+        }.onFailure { err -> Log.w(TAG, "History delegate skipped: ${err.message}") }
 
         // Native Android Copy/Cut/Paste/Select All menu is wired via BasicSelectionActionDelegate
         // in attachSessionSafely() once the Activity-backed GeckoView attaches.

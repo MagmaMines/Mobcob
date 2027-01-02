@@ -484,9 +484,10 @@ private fun MenuPageChip(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center
         ) {
-            Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(15.dp))
+            val fg = contrastOn(accent)
+            Icon(icon, contentDescription = null, tint = fg, modifier = Modifier.size(15.dp))
             Spacer(Modifier.size(3.dp))
-            Text(label, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = Color.White, maxLines = 1)
+            Text(label, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = fg, maxLines = 1)
         }
     }
 }
@@ -502,7 +503,7 @@ private fun MenuFooterRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .height(48.dp)
             .clip(RoundedCornerShape(12.dp))
             .bouncePress(pressedScale = 0.97f, onClick = onClick)
             .padding(horizontal = 10.dp),
@@ -568,7 +569,7 @@ private fun MenuIconChip(
     modifier: Modifier = Modifier
 ) {
     val bg = if (active) accent else MaterialTheme.colorScheme.surfaceContainerHigh
-    val fg = if (active) Color.White else MaterialTheme.colorScheme.onSurface
+    val fg = if (active) contrastOn(bg) else MaterialTheme.colorScheme.onSurface
     Surface(
         shape = RoundedCornerShape(12.dp),
         color = bg,

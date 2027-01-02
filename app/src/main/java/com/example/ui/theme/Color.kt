@@ -94,7 +94,11 @@ val ObsidianLight = lightColorScheme(
     surfaceContainerHigh = Color(0xFFD2E2EF),
     surfaceContainerHighest = Color(0xFFC2D6E7),
     outline = Color(0xFF647B94),
-    outlineVariant = Color(0xFFCADAE8)
+    outlineVariant = Color(0xFFCADAE8),
+    error = Color(0xFFE11D48),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFFE4E6),
+    onErrorContainer = Color(0xFF881337)
 )
 
 val ObsidianDark = darkColorScheme(
@@ -120,7 +124,11 @@ val ObsidianDark = darkColorScheme(
     surfaceContainerHigh = Color(0xFF1C2D4D),
     surfaceContainerHighest = Color(0xFF253960),
     outline = Color(0xFF4D6282),
-    outlineVariant = Color(0xFF1E2F4E)
+    outlineVariant = Color(0xFF1E2F4E),
+    error = Color(0xFFFB7185),
+    onError = Color(0xFF4C0519),
+    errorContainer = Color(0xFF9F1239),
+    onErrorContainer = Color(0xFFFFE4E6)
 )
 
 // --- Theme 3: Terracotta (Sunset Coral, Warm Gold & Teal) ---
@@ -147,7 +155,11 @@ val TerracottaLight = lightColorScheme(
     surfaceContainerHigh = Color(0xFFECDACA),
     surfaceContainerHighest = Color(0xFFE0CBB7),
     outline = Color(0xFF8C7262),
-    outlineVariant = Color(0xFFE5D1C0)
+    outlineVariant = Color(0xFFE5D1C0),
+    error = Color(0xFFDC2626),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFEE2E2),
+    onErrorContainer = Color(0xFF7F1D1D)
 )
 
 val TerracottaDark = darkColorScheme(
@@ -173,7 +185,11 @@ val TerracottaDark = darkColorScheme(
     surfaceContainerHigh = Color(0xFF332620),
     surfaceContainerHighest = Color(0xFF403028),
     outline = Color(0xFF695348),
-    outlineVariant = Color(0xFF382922)
+    outlineVariant = Color(0xFF382922),
+    error = Color(0xFFFB7185),
+    onError = Color(0xFF4C0519),
+    errorContainer = Color(0xFF9F1239),
+    onErrorContainer = Color(0xFFFFE4E6)
 )
 
 // --- Theme 4: Botanical (Vibrant Emerald, Electric Sky & Lime) ---
@@ -200,7 +216,11 @@ val BotanicalLight = lightColorScheme(
     surfaceContainerHigh = Color(0xFFCFE8DA),
     surfaceContainerHighest = Color(0xFFBDDEC9),
     outline = Color(0xFF5D806E),
-    outlineVariant = Color(0xFFC3DFCE)
+    outlineVariant = Color(0xFFC3DFCE),
+    error = Color(0xFFE11D48),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFFE4E6),
+    onErrorContainer = Color(0xFF881337)
 )
 
 val BotanicalDark = darkColorScheme(
@@ -226,7 +246,11 @@ val BotanicalDark = darkColorScheme(
     surfaceContainerHigh = Color(0xFF1F382C),
     surfaceContainerHighest = Color(0xFF284637),
     outline = Color(0xFF476959),
-    outlineVariant = Color(0xFF213C2F)
+    outlineVariant = Color(0xFF213C2F),
+    error = Color(0xFFFB7185),
+    onError = Color(0xFF4C0519),
+    errorContainer = Color(0xFF9F1239),
+    onErrorContainer = Color(0xFFFFE4E6)
 )
 
 // --- Theme 5: Imperial (Electric Violet, Hot Fuchsia & Cyan) ---
@@ -253,7 +277,11 @@ val ImperialLight = lightColorScheme(
     surfaceContainerHigh = Color(0xFFDBD5F2),
     surfaceContainerHighest = Color(0xFFCEC6E8),
     outline = Color(0xFF6D6794),
-    outlineVariant = Color(0xFFD5CEF0)
+    outlineVariant = Color(0xFFD5CEF0),
+    error = Color(0xFFE11D48),
+    onError = Color(0xFFFFFFFF),
+    errorContainer = Color(0xFFFFE4E6),
+    onErrorContainer = Color(0xFF881337)
 )
 
 val ImperialDark = darkColorScheme(
@@ -279,7 +307,11 @@ val ImperialDark = darkColorScheme(
     surfaceContainerHigh = Color(0xFF26214D),
     surfaceContainerHighest = Color(0xFF322C61),
     outline = Color(0xFF564F82),
-    outlineVariant = Color(0xFF2A2454)
+    outlineVariant = Color(0xFF2A2454),
+    error = Color(0xFFFB7185),
+    onError = Color(0xFF4C0519),
+    errorContainer = Color(0xFF9F1239),
+    onErrorContainer = Color(0xFFFFE4E6)
 )
 
 // Semantic status accents shared cleanly across every theme & page (high recognition & contrast)
@@ -294,15 +326,22 @@ val PythonAmber = Color(0xFFEAB308)
 val OledBlack = Color(0xFF000000)
 
 /**
- * Guarantees opposite high-contrast foreground text/icons for any background color:
- * dark backgrounds always receive crisp pure white, light backgrounds receive deep slate.
+ * WCAG 2.1 linearized contrast picker: compares true contrast ratio of crisp pure white
+ * vs. deep slate (#0B1220) against any background color and picks the higher-contrast option.
  */
 fun contrastOn(background: Color): Color {
-    val r = background.red
-    val g = background.green
-    val b = background.blue
-    val lum = 0.2126f * r + 0.7152f * g + 0.0722f * b
-    return if (lum < 0.54f) Color.White else Color(0xFF0B1220)
+    fun linearize(c: Float): Double =
+        if (c <= 0.04045f) c / 12.92 else Math.pow(((c + 0.055) / 1.055), 2.4)
+    val bgLum = 0.2126 * linearize(background.red) +
+        0.7152 * linearize(background.green) +
+        0.0722 * linearize(background.blue)
+    val darkSlate = Color(0xFF0B1220)
+    val darkLum = 0.2126 * linearize(darkSlate.red) +
+        0.7152 * linearize(darkSlate.green) +
+        0.0722 * linearize(darkSlate.blue)
+    val whiteRatio = (1.0 + 0.05) / (bgLum + 0.05)
+    val darkRatio = (maxOf(bgLum, darkLum) + 0.05) / (minOf(bgLum, darkLum) + 0.05)
+    return if (whiteRatio >= darkRatio) Color.White else darkSlate
 }
 
 fun colorSchemeForPalette(themeName: String, darkTheme: Boolean): ColorScheme = when (themeName) {

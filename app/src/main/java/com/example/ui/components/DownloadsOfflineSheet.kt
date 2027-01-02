@@ -48,6 +48,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -225,6 +226,7 @@ fun DownloadsOfflineSheet(
                                     shape = RoundedCornerShape(99.dp),
                                     color = bg,
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .height(34.dp)
                                         .border(
                                             width = 0.75.dp,
@@ -468,6 +470,7 @@ private fun LibrarySegmentPill(
     )
     Box(
         modifier = modifier
+            .minimumInteractiveComponentSize()
             .height(40.dp)
             .clip(RoundedCornerShape(99.dp))
             .background(bg)

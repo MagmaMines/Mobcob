@@ -37,6 +37,7 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -57,6 +58,7 @@ import com.example.ui.theme.PrivateAccent
 import com.example.ui.theme.SecureGreen
 import com.example.ui.theme.Space
 import com.example.ui.theme.WarningAmber
+import com.example.ui.theme.contrastOn
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -415,12 +417,13 @@ fun SiteInfoSheet(
                         com.example.data.TabContainer.entries.forEach { container ->
                             val selected = tab.containerId == container.id
                             val bg = if (selected) Color(container.accentHex) else MaterialTheme.colorScheme.surfaceContainerLow
-                            val fg = if (selected) Color.White else MaterialTheme.colorScheme.onSurface
+                            val fg = if (selected) contrastOn(bg) else MaterialTheme.colorScheme.onSurface
                             Surface(
                                 shape = RoundedCornerShape(99.dp),
                                 color = bg,
                                 modifier = Modifier
                                     .weight(1f)
+                                    .minimumInteractiveComponentSize()
                                     .height(36.dp)
                                     .clip(RoundedCornerShape(99.dp))
                                     .border(

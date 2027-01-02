@@ -252,6 +252,7 @@ fun HistorySheet(
                                     shape = RoundedCornerShape(99.dp),
                                     color = MaterialTheme.colorScheme.errorContainer,
                                     modifier = Modifier
+                                        .minimumInteractiveComponentSize()
                                         .height(40.dp)
                                         .clip(RoundedCornerShape(99.dp))
                                         .bouncePress(pressedScale = 0.90f, enableHaptic = true) {
