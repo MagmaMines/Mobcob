@@ -256,6 +256,7 @@ class WebViewPool(
     private fun destroyEntry(entry: GeckoSessionFactory.GeckoTabEntry) {
         entry.isDestroyed = true
         entry.bridgePort = null
+        entry.framePorts.clear()
         entry.pendingEvals.values.forEach { runCatching { it("") } }
         entry.pendingEvals.clear()
         runCatching {

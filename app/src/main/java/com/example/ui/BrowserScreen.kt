@@ -73,6 +73,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.outlined.BookmarkBorder
@@ -767,6 +768,7 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                             org.mozilla.geckoview.GeckoView(ctx).apply {
                                                 // Use TextureView so Compose overlays, TabSwitcher, and closing tabs never bleed through
                                                 runCatching { setViewBackend(org.mozilla.geckoview.GeckoView.BACKEND_TEXTURE_VIEW) }
+                                                runCatching { setLayerType(android.view.View.LAYER_TYPE_HARDWARE, null) }
                                                 runCatching { coverUntilFirstPaint(android.graphics.Color.TRANSPARENT) }
                                                 layoutParams = FrameLayout.LayoutParams(
                                                     ViewGroup.LayoutParams.MATCH_PARENT,
@@ -1327,7 +1329,8 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                         onClearAllAudits = viewModel::clearAllSecurityAudits,
                                         onAddCustomSandboxSite = viewModel::addCustomSandboxSite,
                                         onRemoveCustomSandboxSite = viewModel::removeCustomSandboxSite,
-                                        onEndSandboxSession = viewModel::endSandboxSession
+                                        onEndSandboxSession = viewModel::endSandboxSession,
+                                        onToggleAutopilot = viewModel::toggleAutopilotMode
                                     )
                                     ActiveOverlay.Passwords -> PasswordsSheet(
                                         passwords = passwords,
@@ -1566,7 +1569,10 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                     onDismiss = viewModel::closeOverlay,
                     onToggleMute = viewModel::toggleActivePageMute,
                     onLeaveSandbox = viewModel::leaveSandboxOnActiveTab,
-                    onSelectContainer = viewModel::setActiveTabContainer
+                    onSelectContainer = viewModel::setActiveTabContainer,
+                    isCompatMode = viewModel.isCompatModeForTab(activeTab),
+                    onToggleCompatMode = viewModel::toggleCompatModeForActiveTab,
+                    sandboxPersonaLabel = viewModel.getSandboxPersonaLabel(activeTab)
                 )
             }
 
@@ -1743,7 +1749,7 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                 accent = if (prompt.isSuspicious) WarningAmber else MaterialTheme.colorScheme.primary,
                 title = if (prompt.isSuspicious) "Unusual Permission Probe" else "Permission Request",
                 badgeText = prompt.host,
-                confirmLabel = stringResource(R.string.permission_allow),
+                confirmLabel = prompt.confirmLabel ?: stringResource(R.string.permission_allow),
                 dismissLabel = stringResource(R.string.permission_deny),
                 confirmIsPrimary = !prompt.isSuspicious,
                 onConfirm = { prompt.onDecision(true, rememberChoice) },
@@ -1788,6 +1794,21 @@ fun BrowserScreen(viewModel: BrowserViewModel) {
                                     }
                                 }
                             }
+                        }
+                    }
+                    if (prompt.secondaryConfirmLabel != null && prompt.onSecondaryConfirm != null) {
+                        androidx.compose.material3.OutlinedButton(
+                            onClick = { prompt.onSecondaryConfirm.invoke(rememberChoice) },
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 48.dp)
+                                .testTag("permission_secondary_confirm")
+                        ) {
+                            Text(
+                                text = prompt.secondaryConfirmLabel,
+                                style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold)
+                            )
                         }
                     }
                     Surface(

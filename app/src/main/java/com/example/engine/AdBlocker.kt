@@ -65,7 +65,11 @@ object AdBlocker {
         "assets.vercel.com", "maxst.icons8.com",
         "webcontainer.io", "webcontainer-api.io", "staticblitz.com",
         "w-corp-staticblitz.com", "w-credentialless-staticblitz.com",
-        "stackblitz.com", "stackblitz.io", "esm.sh", "pyodide.org"
+        "stackblitz.com", "stackblitz.io", "esm.sh", "pyodide.org",
+        "beyoneer.xyz", "github.com", "githubusercontent.com", "githubassets.com",
+        "gitlab.com", "cloudflare.com", "workers.dev", "pages.dev",
+        "netlify.app", "vercel.app", "emkc.org", "judge0.com",
+        "rapidapi.com", "pypi.org", "pythonhosted.org", "npmjs.org", "npmjs.com"
     )
 
     private val CNAME_TRACKER_PREFIXES = arrayOf(

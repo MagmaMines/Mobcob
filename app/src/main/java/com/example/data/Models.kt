@@ -222,7 +222,8 @@ data class BrowserTab(
     val siteCookiesAllowed: Boolean? = null,
     val siteAdBlockEnabled: Boolean? = null,
     val isMuted: Boolean = false,
-    val containerId: String = TabContainer.PERSONAL.id
+    val containerId: String = TabContainer.PERSONAL.id,
+    val sandboxPersonaLabel: String = ""
 )
 
 @Entity(tableName = "bookmarks")
@@ -399,7 +400,11 @@ data class BrowserSettings(
     val searchBarGradientMatch: Boolean = true,
     val searchBarCustomColorHex: Long = 0L,
     val experimentalDesktopControls: Boolean = false,
-    val customSandboxSites: Set<String> = emptySet()
+    val customSandboxSites: Set<String> = emptySet(),
+    val compatSites: Set<String> = emptySet(),
+    val autopilotMode: Boolean = false,
+    val defaultApproximateLocation: Boolean = true,
+    val enableChromiumDraftApis: Boolean = true
 )
 
 enum class WebJsDialogKind { ALERT, CONFIRM, PROMPT, BEFORE_UNLOAD }
@@ -512,6 +517,9 @@ data class PendingPermissionPrompt(
     val label: String,
     val warningReason: String = "",
     val isSuspicious: Boolean = false,
+    val confirmLabel: String? = null,
+    val secondaryConfirmLabel: String? = null,
+    val onSecondaryConfirm: ((remember: Boolean) -> Unit)? = null,
     val onSandboxInstead: (() -> Unit)? = null,
     val onDecision: (allow: Boolean, remember: Boolean) -> Unit
 )

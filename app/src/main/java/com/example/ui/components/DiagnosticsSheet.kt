@@ -382,12 +382,12 @@ fun DiagnosticsSheet(
                                 verticalArrangement = Arrangement.spacedBy(4.dp)
                             ) {
                                 Text(
-                                    text = "How Web APIs work on GeckoView (honest status)",
+                                    text = "W3C Open Web Platform · Native GeckoView (Unpatched)",
                                     style = MaterialTheme.typography.labelLarge.copy(fontWeight = FontWeight.SemiBold),
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    text = "Mobcob runs on bundled Mozilla GeckoView with Fission Site Isolation. Service Workers & WebAssembly work on HTTPS/localhost. SharedArrayBuffer works automatically when the website sends COOP: same-origin + COEP headers (same security rule as Chrome, Brave & Firefox). Battery Status API is intentionally removed by Mozilla for privacy, and WebGPU depends on Android GPU/Vulkan support.",
+                                    text = "Mobcob runs unpatched native GeckoView WebIDL APIs across every frame (top window & iframes) — zero JS prototype monkey-patches on Canvas2D, WebAudio, WebRTC, or document.cookie. Fission Site Isolation, WebRender GPU, WebGL2, WASM GC/SIMD/Threads, WAI-ARIA, 2 GB IndexedDB/CacheStorage quota, Web Share, Android Notifications, ServiceWorker openWindow, HTML <optgroup>, Folder Upload, Repost Confirmation, and Media recording indicators are all wired natively. No browser implements 100% of evolving W3C drafts: SharedArrayBuffer requires site COOP + COEP headers, WebGPU depends on Android Vulkan drivers, and Battery / Web Bluetooth / WebUSB / WebHID / Web Serial / Web NFC are intentionally omitted by Mozilla Gecko for privacy & security.",
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
                                 )

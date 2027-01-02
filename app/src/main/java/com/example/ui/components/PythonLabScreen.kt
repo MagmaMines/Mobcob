@@ -101,17 +101,23 @@ fun PythonLabScreen(
                         ext,
                         object : WebExtension.MessageDelegate {
                             override fun onConnect(port: WebExtension.Port) {
-                                bridgePort = port
                                 port.setDelegate(object : WebExtension.PortDelegate {
                                     override fun onPortMessage(message: Any, p: WebExtension.Port) {
                                         val obj = message as? JSONObject ?: return
-                                        if (obj.optString("type") == "pyEvent") {
-                                            val evType = obj.optString("eventType")
-                                            val payload = obj.optString("payload")
-                                            mainHandler.post {
-                                                when (evType) {
-                                                    "status" -> runtimeStatus = payload
-                                                    "done", "error" -> isRunning = false
+                                        when (obj.optString("type")) {
+                                            "ready" -> {
+                                                if (obj.optBoolean("isTopFrame", true)) {
+                                                    bridgePort = p
+                                                }
+                                            }
+                                            "pyEvent" -> {
+                                                val evType = obj.optString("eventType")
+                                                val payload = obj.optString("payload")
+                                                mainHandler.post {
+                                                    when (evType) {
+                                                        "status" -> runtimeStatus = payload
+                                                        "done", "error" -> isRunning = false
+                                                    }
                                                 }
                                             }
                                         }

@@ -34,7 +34,7 @@ val MobcobShapes = Shapes(
     extraSmall = RoundedCornerShape(8.dp),
     small = RoundedCornerShape(12.dp),
     medium = RoundedCornerShape(16.dp),
-    large = RoundedCornerShape(22.dp),
+    large = RoundedCornerShape(20.dp),
     extraLarge = RoundedCornerShape(28.dp)
 )
 
@@ -125,9 +125,9 @@ fun MobcobBrowserTheme(
         onSecondary = contrastOn(accentAdjusted.secondary),
         onTertiary = contrastOn(accentAdjusted.tertiary),
         onError = contrastOn(accentAdjusted.error),
-        onBackground = if (darkTheme) Color(0xFFF8FAFC) else Color(0xFF0F172A),
-        onSurface = if (darkTheme) Color(0xFFF8FAFC) else Color(0xFF0F172A),
-        onSurfaceVariant = if (darkTheme) Color(0xFFCBD5E1) else Color(0xFF475569),
+        onBackground = if (darkTheme) Color(0xFFF1F5F9) else Color(0xFF0F172A),
+        onSurface = if (darkTheme) Color(0xFFF1F5F9) else Color(0xFF0F172A),
+        onSurfaceVariant = if (darkTheme) Color(0xFFB6C2D4) else Color(0xFF475569),
         onPrimaryContainer = contrastOn(accentAdjusted.primaryContainer),
         onSecondaryContainer = contrastOn(accentAdjusted.secondaryContainer),
         onErrorContainer = contrastOn(accentAdjusted.errorContainer)

@@ -164,7 +164,8 @@ fun SettingsSheet(
     onClearAllAudits: () -> Unit = {},
     onAddCustomSandboxSite: (String) -> Unit = {},
     onRemoveCustomSandboxSite: (String) -> Unit = {},
-    onEndSandboxSession: (String?) -> Unit = {}
+    onEndSandboxSession: (String?) -> Unit = {},
+    onToggleAutopilot: (Boolean) -> Unit = {}
 ) {
     BackHandler(onBack = onDismiss)
 
@@ -180,10 +181,10 @@ fun SettingsSheet(
             "Wallpaper" to "wallpaper video photo crop background autoplay theme",
             "Search" to "search engine duckduckgo google bing brave custom suggestions",
             "Appearance" to "color palette theme dark light toolbar url bar density font zoom accent gradient search bar pull refresh",
-            "Privacy" to "privacy security cookie https ad blocker tracker lock pin vault wipe history suspicious safety alert banner doh dns webrtc ip wifi fingerprint sandbox screenshot",
-            "Experimental" to "experimental beta desktop mouse keyboard trackpad sandbox sites fake isolate end session",
+            "Privacy" to "privacy security cookie https ad blocker tracker lock pin vault wipe history suspicious safety alert banner doh dns webrtc ip wifi fingerprint sandbox screenshot location gps approximate autopilot",
+            "Experimental" to "experimental beta desktop mouse keyboard trackpad wasd game hud sandbox sites fake isolate persona end session",
             "Audit" to "audit sandbox suspicious malware blocked report clean log",
-            "Speed" to "speed worker pool lite data saver offline desktop notification open links in apps pull refresh",
+            "Speed" to "speed worker pool lite data saver offline desktop notification open links in apps pull refresh autopilot crash",
             "DevTools" to "dev tools console dom storage oled black white grayscale monochrome",
             "About" to "about docs python api license credits fons publicus functions"
         )
@@ -328,6 +329,23 @@ fun SettingsSheet(
                                         TextButton(onClick = onOpenPasswords) {
                                             Text("Passwords", color = MaterialTheme.colorScheme.onPrimaryContainer)
                                         }
+                                    }
+                                }
+                            }
+                        }
+
+                        // Persistent Autopilot Mode Card
+                        if (selectedCategory == "All" || selectedCategory == "Privacy" || selectedCategory == "Speed") {
+                            StaggeredEntrance(0) {
+                                SettingsSectionCard(Icons.Outlined.AutoAwesome, Color(0xFF0284C7), "Autopilot Mode") {
+                                    SettingsSwitchRow(
+                                        Icons.Outlined.AutoAwesome,
+                                        Color(0xFF0284C7),
+                                        if (settings.autopilotMode) "Autopilot is ON" else "Enable Autopilot Mode",
+                                        "Stays ON until you turn it off. Keeps ad/tracker shields on, defaults to approximate location, pauses popups, keeps heavy IDEs (beyoneer.xyz) in Pure Gecko Mode, and auto-recovers crashed tabs.",
+                                        settings.autopilotMode
+                                    ) { v ->
+                                        onToggleAutopilot(v)
                                     }
                                 }
                             }
@@ -797,6 +815,9 @@ fun SettingsSheet(
                                         )
                                     }
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+                                    SettingsSwitchRow(Icons.Outlined.Public, Color(0xFF0284C7), "Default to Approximate Location", "Sites get your rough city area (~2–5 km) unless you tap Exact GPS. Private tabs always stay approximate.", settings.defaultApproximateLocation) { v ->
+                                        onUpdateSettings { it.copy(defaultApproximateLocation = v) }
+                                    }
                                     SettingsSwitchRow(Icons.Outlined.Https, Color(0xFF059669), "HTTPS-Only", "Block insecure HTTP (localhost allowed)", settings.httpsOnlyMode) { v ->
                                         onUpdateSettings { it.copy(httpsOnlyMode = v) }
                                     }
@@ -1050,10 +1071,19 @@ fun SettingsSheet(
                                         Icons.Outlined.DesktopWindows,
                                         Color(0xFF4F46E5),
                                         "Desktop Mouse & Keyboard (Beta)",
-                                        "Shows a floating laptop trackpad + arrow/Esc/Ctrl/Fn keys on webpages with Hide & End Session buttons",
+                                        "Trackpad, full holdable keyboard & customizable My Keys game HUD (WASD, drag, resize, opacity) with Hide & End Session",
                                         settings.experimentalDesktopControls
                                     ) { v ->
                                         onUpdateSettings { it.copy(experimentalDesktopControls = v) }
+                                    }
+                                    SettingsSwitchRow(
+                                        Icons.Outlined.Code,
+                                        Color(0xFF0284C7),
+                                        "Chromium Draft API Bridge",
+                                        "Real DOM/Android bridges for Cookie Store, File System Access (Open/Save/Folder), navigator.canShare, plus real Battery & Network Info on Normal tabs (always OFF in Private, Sandbox & Pure Gecko Mode).",
+                                        settings.enableChromiumDraftApis
+                                    ) { v ->
+                                        onUpdateSettings { it.copy(enableChromiumDraftApis = v) }
                                     }
 
                                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
@@ -1063,7 +1093,7 @@ fun SettingsSheet(
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
-                                        text = "Sites added here always open isolated (strict shields, blocked location/clipboard, separate storage). Tap End Session to wipe them.",
+                                        text = "Sites added here always open with a random city, timezone, screen size, hardware profile & Canvas/Audio noise per tab, plus blocked clipboard/media. Tap End Session to wipe them.",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )

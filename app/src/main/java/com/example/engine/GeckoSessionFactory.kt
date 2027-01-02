@@ -148,6 +148,10 @@ object GeckoSessionFactory {
         fun onPrintPdfStream(tabId: String, stream: InputStream)
         fun onSelectionSearch(text: String) {}
         fun onSelectionReadAloud(text: String) {}
+        fun onRecordingStatusChanged(tabId: String, cameraActive: Boolean, micActive: Boolean) {}
+        fun onWebShare(title: String, text: String, url: String, onResult: (Int) -> Unit) {
+            onResult(GeckoSession.PromptDelegate.SharePrompt.Result.ABORT)
+        }
         fun isBatterySaverActive(): Boolean = false
         fun consumeCacheBypass(tabId: String): Boolean = false
     }
@@ -164,14 +168,27 @@ object GeckoSessionFactory {
         @Volatile var canGoBack: Boolean = false
         @Volatile var canGoForward: Boolean = false
         @Volatile var lastSecurity: GeckoSession.ProgressDelegate.SecurityInformation? = null
+        @Volatile var lastSessionState: GeckoSession.SessionState? = null
+        @Volatile var viewportFit: String = "auto"
+        @Volatile var webAppManifestName: String = ""
         @Volatile var activeMediaSession: MediaSession? = null
+        @Volatile var mediaTitle: String = ""
+        @Volatile var mediaPlaying: Boolean = false
+        @Volatile var isInPip: Boolean = false
         @Volatile var bridgePort: WebExtension.Port? = null
+        val framePorts = java.util.concurrent.CopyOnWriteArrayList<WebExtension.Port>()
+        val sandboxPersona: SandboxPersona? = if (isSandboxed) SandboxPersona.forTab(tabId) else null
+        @Volatile var locationPrecision: String = when {
+            isSandboxed -> "sandbox"
+            else -> "approximate"
+        }
         @Volatile var lastSelectionText: String = ""
         val evalSeq = AtomicInteger(1)
         val pendingEvals = ConcurrentHashMap<Int, (String) -> Unit>()
         val pendingBridgeMessages = java.util.Collections.synchronizedList(mutableListOf<JSONObject>())
         @Volatile var lastRequestedUrl: String = ""
         @Volatile var isDestroyed: Boolean = false
+        @Volatile var appContextRef: Context? = null
         @Volatile var attachedViewRef: java.lang.ref.WeakReference<org.mozilla.geckoview.GeckoView>? = null
     }
 
@@ -248,6 +265,15 @@ object GeckoSessionFactory {
 
     fun sendDesktopInput(entry: GeckoTabEntry, payload: JSONObject): Boolean {
         if (entry.isDestroyed) return false
+        var sent = false
+        if (entry.framePorts.isNotEmpty()) {
+            entry.framePorts.forEach { p ->
+                if (runCatching { p.postMessage(payload); true }.getOrDefault(false)) {
+                    sent = true
+                }
+            }
+            return sent
+        }
         val port = entry.bridgePort ?: return false
         return runCatching {
             port.postMessage(payload)
@@ -269,23 +295,49 @@ object GeckoSessionFactory {
         }
     }
 
+    fun normalizeHost(urlOrHost: String): String {
+        val raw = urlOrHost.trim().lowercase(Locale.ROOT)
+        if (raw.isBlank()) return ""
+        val host = if (raw.contains("://")) {
+            runCatching { Uri.parse(raw).host.orEmpty() }.getOrDefault("")
+        } else {
+            raw.substringBefore('/').substringBefore('?').substringBefore('#').substringBefore(':')
+        }
+        return host.removePrefix("www.")
+    }
+
+    fun isUrlInCompatMode(url: String, cfg: BrowserSettings): Boolean {
+        if (cfg.compatSites.isEmpty() || url.isBlank()) return false
+        val host = normalizeHost(url)
+        if (host.isBlank()) return false
+        return cfg.compatSites.any { entry ->
+            val norm = normalizeHost(entry)
+            norm.isNotBlank() && (host == norm || host.endsWith(".$norm"))
+        }
+    }
+
     fun applySessionSettings(
         entry: GeckoTabEntry,
         settings: BrowserSettings,
         isDesktop: Boolean,
         siteJsAllowed: Boolean?,
         siteCookiesAllowed: Boolean?,
-        isBatterySaverActive: Boolean
+        isBatterySaverActive: Boolean,
+        urlOverride: String = entry.currentUrl
     ) {
         if (entry.isDestroyed) return
-        val effectiveJs = siteJsAllowed ?: when (settings.jsPolicy) {
+        val inCompat = !entry.isSandboxed && isUrlInCompatMode(urlOverride, settings)
+        val effectiveJs = if (inCompat) true else (siteJsAllowed ?: when (settings.jsPolicy) {
             JsPolicy.BLOCK_ALL.id, JsPolicy.ON_REQUEST.id -> false
             else -> settings.javaScriptEnabled
-        }
+        })
         val s = entry.session.settings
         runCatching {
             s.setAllowJavascript(effectiveJs)
-            s.setUseTrackingProtection(settings.trackerShield || settings.adBlockerEnabled || entry.isSandboxed)
+            s.setUseTrackingProtection(
+                if (inCompat) false
+                else (settings.trackerShield || settings.adBlockerEnabled || entry.isSandboxed)
+            )
             s.setUserAgentMode(
                 if (isDesktop) GeckoSessionSettings.USER_AGENT_MODE_DESKTOP
                 else GeckoSessionSettings.USER_AGENT_MODE_MOBILE
@@ -294,34 +346,129 @@ object GeckoSessionFactory {
                 if (isDesktop) GeckoSessionSettings.VIEWPORT_MODE_DESKTOP
                 else GeckoSessionSettings.VIEWPORT_MODE_MOBILE
             )
-            s.setSuspendMediaWhenInactive(isBatterySaverActive || settings.resourceGuardEnabled)
+            s.setSuspendMediaWhenInactive(if (inCompat) false else (isBatterySaverActive || settings.resourceGuardEnabled))
         }
         sendShieldConfig(
             entry = entry,
             settings = settings,
-            blockCookies = siteCookiesAllowed == false || !settings.acceptCookies
+            blockCookies = if (inCompat) false else (siteCookiesAllowed == false || !settings.acceptCookies),
+            compatMode = inCompat
         )
+    }
+
+    private fun readRealBatteryJson(ctx: Context?): JSONObject? {
+        if (ctx == null) return null
+        return runCatching {
+            val intent = ctx.registerReceiver(null, android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED))
+                ?: return null
+            val level = intent.getIntExtra(android.os.BatteryManager.EXTRA_LEVEL, -1)
+            val scale = intent.getIntExtra(android.os.BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
+            val status = intent.getIntExtra(android.os.BatteryManager.EXTRA_STATUS, -1)
+            val charging = status == android.os.BatteryManager.BATTERY_STATUS_CHARGING ||
+                status == android.os.BatteryManager.BATTERY_STATUS_FULL
+            val frac = if (level >= 0) (level.toDouble() / scale.toDouble()).coerceIn(0.0, 1.0) else 1.0
+            val bm = ctx.getSystemService(android.os.BatteryManager::class.java)
+            val chargeMs = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P && charging) {
+                bm?.computeChargeTimeRemaining() ?: -1L
+            } else -1L
+            JSONObject().apply {
+                put("charging", charging)
+                put("level", frac)
+                put("chargingTime", if (charging && chargeMs >= 0) chargeMs / 1000.0 else if (charging && frac >= 1.0) 0.0 else -1.0)
+                put("dischargingTime", -1.0)
+            }
+        }.getOrNull()
+    }
+
+    private fun readRealNetworkJson(ctx: Context?): JSONObject? {
+        if (ctx == null) return null
+        return runCatching {
+            val cm = ctx.getSystemService(android.net.ConnectivityManager::class.java) ?: return null
+            val active = cm.activeNetwork
+            val caps = active?.let { cm.getNetworkCapabilities(it) }
+            val type = when {
+                caps == null -> "none"
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_ETHERNET) -> "ethernet"
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR) -> "cellular"
+                caps.hasTransport(android.net.NetworkCapabilities.TRANSPORT_BLUETOOTH) -> "bluetooth"
+                else -> "other"
+            }
+            val downMbps = if (caps != null && caps.linkDownstreamBandwidthKbps > 0) {
+                Math.round((caps.linkDownstreamBandwidthKbps / 1000.0) * 100.0) / 100.0
+            } else 0.0
+            val effectiveType = when {
+                type == "none" -> "slow-2g"
+                downMbps >= 10.0 || type == "wifi" || type == "ethernet" -> "4g"
+                downMbps >= 1.5 -> "3g"
+                downMbps >= 0.35 -> "2g"
+                else -> "slow-2g"
+            }
+            val saveData = cm.restrictBackgroundStatus == android.net.ConnectivityManager.RESTRICT_BACKGROUND_STATUS_ENABLED
+            JSONObject().apply {
+                put("type", type)
+                put("effectiveType", effectiveType)
+                put("downlink", downMbps)
+                put("rtt", if (type == "wifi" || type == "ethernet") 50 else if (type == "cellular") 100 else 0)
+                put("saveData", saveData)
+            }
+        }.getOrNull()
+    }
+
+    fun buildShieldPayload(
+        entry: GeckoTabEntry,
+        settings: BrowserSettings,
+        blockCookies: Boolean,
+        compatMode: Boolean = !entry.isSandboxed && isUrlInCompatMode(entry.currentUrl, settings)
+    ): JSONObject = JSONObject().apply {
+        put("type", "shield")
+        put("compatMode", compatMode)
+        put("isSandboxed", entry.isSandboxed)
+        put("isPrivate", entry.isPrivate)
+        put("locationPrecision", when {
+            entry.isSandboxed -> "sandbox"
+            entry.isPrivate -> "approximate"
+            settings.defaultApproximateLocation -> entry.locationPrecision
+            else -> "exact"
+        })
+        if (entry.isSandboxed && entry.sandboxPersona != null) {
+            put("persona", entry.sandboxPersona.toJson())
+        }
+        put("blockCookies", if (compatMode) false else blockCookies)
+        put("farblingEnabled", if (compatMode) false else settings.farblingEnabled)
+        put("seed", PrivacyShieldEngine.sessionFarblingSeed())
+        put("blockHardwareApis", if (compatMode) false else settings.blockHardwareApis)
+        put("blockWifiConnectionApi", if (compatMode) false else settings.blockWifiConnectionApi)
+        put("webrtcPrivacyMode", if (compatMode) false else settings.webrtcPrivacyMode)
+        put("letterboxingEnabled", if (compatMode) false else settings.letterboxingEnabled)
+        val allowDrafts = !entry.isSandboxed && !compatMode && settings.enableChromiumDraftApis
+        put("enableChromiumDraftApis", allowDrafts)
+        // Battery & Network telemetry are strictly Normal-mode only (never Private or Sandbox).
+        if (allowDrafts && !entry.isPrivate) {
+            val ctx = entry.appContextRef ?: entry.attachedViewRef?.get()?.context
+            if (!settings.blockHardwareApis) {
+                readRealBatteryJson(ctx)?.let { put("realBattery", it) }
+            }
+            if (!settings.blockWifiConnectionApi) {
+                readRealNetworkJson(ctx)?.let { put("realNetwork", it) }
+            }
+        }
     }
 
     fun sendShieldConfig(
         entry: GeckoTabEntry,
         settings: BrowserSettings,
-        blockCookies: Boolean
+        blockCookies: Boolean,
+        compatMode: Boolean = !entry.isSandboxed && isUrlInCompatMode(entry.currentUrl, settings)
     ) {
-        val msg = JSONObject().apply {
-            put("type", "shield")
-            put("isSandboxed", entry.isSandboxed)
-            put("blockCookies", blockCookies)
-            put("farblingEnabled", settings.farblingEnabled)
-            put("seed", PrivacyShieldEngine.sessionFarblingSeed())
-            put("blockHardwareApis", settings.blockHardwareApis)
-            put("blockWifiConnectionApi", settings.blockWifiConnectionApi)
-            put("webrtcPrivacyMode", settings.webrtcPrivacyMode)
-            put("letterboxingEnabled", settings.letterboxingEnabled)
-        }
-        val port = entry.bridgePort
-        if (port != null) {
-            runCatching { port.postMessage(msg) }
+        val msg = buildShieldPayload(entry, settings, blockCookies, compatMode)
+        if (entry.framePorts.isNotEmpty()) {
+            entry.framePorts.forEach { p -> runCatching { p.postMessage(msg) } }
+        } else {
+            val port = entry.bridgePort
+            if (port != null) {
+                runCatching { port.postMessage(msg) }
+            }
         }
     }
 
@@ -407,7 +554,9 @@ object GeckoSessionFactory {
             .build()
 
         val session = GeckoSession(sessionSettings)
-        val entry = GeckoTabEntry(tabId, isPrivate, isSandboxed, containerId, session)
+        val entry = GeckoTabEntry(tabId, isPrivate, isSandboxed, containerId, session).also {
+            it.appContextRef = context.applicationContext
+        }
 
         attachDelegates(context.applicationContext, entry, settingsProvider, callbacks)
         attachBridgeExtension(entry, settingsProvider, callbacks)
@@ -430,28 +579,34 @@ object GeckoSessionFactory {
                         ext,
                         object : WebExtension.MessageDelegate {
                             override fun onConnect(port: WebExtension.Port) {
-                                entry.bridgePort = port
+                                entry.framePorts.add(port)
                                 port.setDelegate(object : WebExtension.PortDelegate {
                                     override fun onPortMessage(message: Any, p: WebExtension.Port) {
                                         val obj = message as? JSONObject ?: return
-                                        handleBridgeMessage(entry, obj, settingsProvider, callbacks)
+                                        handleBridgeMessage(entry, p, obj, settingsProvider, callbacks)
                                     }
 
                                     override fun onDisconnect(p: WebExtension.Port) {
+                                        entry.framePorts.remove(p)
                                         if (entry.bridgePort === p) {
                                             entry.bridgePort = null
                                         }
                                     }
                                 })
-                                // Push tab privacy config immediately on connect
+                                // Push tab privacy config immediately to every frame on connect
                                 val cfg = settingsProvider()
                                 val cookieOverride = callbacks.getTabOverrides(entry.tabId).second
-                                sendShieldConfig(entry, cfg, cookieOverride == false || !cfg.acceptCookies)
-                                // Flush any queued evals
-                                val queued = synchronized(entry.pendingBridgeMessages) {
-                                    entry.pendingBridgeMessages.toList().also { entry.pendingBridgeMessages.clear() }
+                                val inCompat = !entry.isSandboxed && isUrlInCompatMode(entry.currentUrl, cfg)
+                                runCatching {
+                                    port.postMessage(
+                                        buildShieldPayload(
+                                            entry = entry,
+                                            settings = cfg,
+                                            blockCookies = if (inCompat) false else (cookieOverride == false || !cfg.acceptCookies),
+                                            compatMode = inCompat
+                                        )
+                                    )
                                 }
-                                queued.forEach { msg -> runCatching { port.postMessage(msg) } }
                             }
                         },
                         GeckoEngineInfo.MESSAGE_APP_NAME
@@ -465,15 +620,35 @@ object GeckoSessionFactory {
 
     private fun handleBridgeMessage(
         entry: GeckoTabEntry,
+        port: WebExtension.Port,
         obj: JSONObject,
         settingsProvider: () -> BrowserSettings,
         callbacks: WebCallbacks
     ) {
         when (obj.optString("type")) {
             "ready" -> {
+                val isTopFrame = obj.optBoolean("isTopFrame", true)
+                if (isTopFrame) {
+                    entry.bridgePort = port
+                    // Flush any queued top-frame evals once the top document connects.
+                    val queued = synchronized(entry.pendingBridgeMessages) {
+                        entry.pendingBridgeMessages.toList().also { entry.pendingBridgeMessages.clear() }
+                    }
+                    queued.forEach { msg -> runCatching { port.postMessage(msg) } }
+                }
                 val cfg = settingsProvider()
                 val cookieOverride = callbacks.getTabOverrides(entry.tabId).second
-                sendShieldConfig(entry, cfg, cookieOverride == false || !cfg.acceptCookies)
+                val inCompat = !entry.isSandboxed && isUrlInCompatMode(entry.currentUrl, cfg)
+                runCatching {
+                    port.postMessage(
+                        buildShieldPayload(
+                            entry = entry,
+                            settings = cfg,
+                            blockCookies = if (inCompat) false else (cookieOverride == false || !cfg.acceptCookies),
+                            compatMode = inCompat
+                        )
+                    )
+                }
             }
             "evalResult" -> {
                 val id = obj.optInt("id", -1)
@@ -514,6 +689,14 @@ object GeckoSessionFactory {
                 if (url.isBlank() || url == "about:blank") return
                 entry.currentUrl = url
                 setTabPageUrl(tabId, url)
+                val cfg = settingsProvider()
+                val inCompat = !entry.isSandboxed && isUrlInCompatMode(url, cfg)
+                runCatching {
+                    session.settings.setUseTrackingProtection(
+                        if (inCompat) false
+                        else (cfg.trackerShield || cfg.adBlockerEnabled || entry.isSandboxed)
+                    )
+                }
                 mainHandler.post { callbacks.onPageStarted(tabId, url) }
             }
 
@@ -540,6 +723,13 @@ object GeckoSessionFactory {
                 securityInfo: GeckoSession.ProgressDelegate.SecurityInformation
             ) {
                 entry.lastSecurity = securityInfo
+            }
+
+            override fun onSessionStateChange(
+                session: GeckoSession,
+                sessionState: GeckoSession.SessionState
+            ) {
+                entry.lastSessionState = sessionState
             }
         }
 
@@ -585,8 +775,9 @@ object GeckoSessionFactory {
                     if (cfg.httpsOnlyMode && scheme == "http" && !UrlHelper.isLocalhostUrl(rawUrl) && !callbacks.isHttpOnceAllowed(rawUrl)) {
                         // GeckoView native HTTPS_ONLY handles automatic upgrade and emits ERROR_HTTPS_ONLY on failure.
                     }
+                    val inCompat = !entry.isSandboxed && (isUrlInCompatMode(rawUrl, cfg) || isUrlInCompatMode(entry.currentUrl, cfg))
                     val adBlockOverride = callbacks.getTabOverrides(tabId).third
-                    val shouldBlockAds = adBlockOverride ?: cfg.adBlockerEnabled
+                    val shouldBlockAds = if (inCompat) false else (adBlockOverride ?: cfg.adBlockerEnabled)
                     if (shouldBlockAds && !request.isDirectNavigation && AdBlocker.shouldBlock(uri.host.orEmpty(), uri.path.orEmpty(), cfg.adBlockerEnabled, cfg.trackerShield)) {
                         callbacks.onTrackerBlocked(tabId)
                         return GeckoResult.deny()
@@ -711,6 +902,29 @@ object GeckoSessionFactory {
                 mainHandler.post { callbacks.onRendererCrash(tabId) }
             }
 
+            override fun onMetaViewportFitChange(session: GeckoSession, viewportFit: String) {
+                entry.viewportFit = viewportFit.ifBlank { "auto" }
+            }
+
+            override fun onWebAppManifest(session: GeckoSession, manifest: org.json.JSONObject) {
+                val name = manifest.optString("short_name").ifBlank { manifest.optString("name") }
+                if (name.isNotBlank()) {
+                    entry.webAppManifestName = name
+                }
+            }
+
+            override fun onPointerIconChange(session: GeckoSession, icon: android.view.PointerIcon) {
+                // Keep W3C CSS cursor icon handling active for trackpad/mouse users.
+            }
+
+            override fun onSlowScript(
+                session: GeckoSession,
+                scriptFileName: String
+            ): GeckoResult<org.mozilla.geckoview.SlowScriptResponse> {
+                // Allow heavy WASM/IDE scripts to continue without premature abort.
+                return GeckoResult.fromValue(org.mozilla.geckoview.SlowScriptResponse.CONTINUE)
+            }
+
             override fun onContextMenu(
                 session: GeckoSession,
                 screenX: Int,
@@ -779,13 +993,110 @@ object GeckoSessionFactory {
             override fun onDeactivated(session: GeckoSession, mediaSession: MediaSession) {
                 if (entry.activeMediaSession === mediaSession) {
                     entry.activeMediaSession = null
+                    entry.mediaPlaying = false
                 }
+            }
+
+            override fun onMetadata(
+                session: GeckoSession,
+                mediaSession: MediaSession,
+                meta: MediaSession.Metadata
+            ) {
+                entry.mediaTitle = meta.title.orEmpty()
+            }
+
+            override fun onPlay(session: GeckoSession, mediaSession: MediaSession) {
+                entry.mediaPlaying = true
+            }
+
+            override fun onPause(session: GeckoSession, mediaSession: MediaSession) {
+                entry.mediaPlaying = false
+            }
+
+            override fun onStop(session: GeckoSession, mediaSession: MediaSession) {
+                entry.mediaPlaying = false
+            }
+
+            override fun onPositionState(
+                session: GeckoSession,
+                mediaSession: MediaSession,
+                state: MediaSession.PositionState
+            ) {
+                // Keep W3C MediaSession position state tracked natively.
+            }
+
+            override fun onFeatures(
+                session: GeckoSession,
+                mediaSession: MediaSession,
+                features: Long
+            ) {
+                // Supported action flags available to the system media session.
+            }
+
+            override fun onFullscreen(
+                session: GeckoSession,
+                mediaSession: MediaSession,
+                enabled: Boolean,
+                meta: MediaSession.ElementMetadata?
+            ) {
+                mainHandler.post { callbacks.onFullscreenChanged(tabId, enabled) }
+            }
+        }
+
+        entry.session.setPictureInPictureDelegate(
+            object : org.mozilla.geckoview.PictureInPictureController.SessionPictureInPicture.Delegate {
+                override fun onEnterPictureInPicture(session: GeckoSession, title: String) {
+                    entry.isInPip = true
+                }
+
+                override fun onExitPictureInPicture(session: GeckoSession) {
+                    entry.isInPip = false
+                }
+            }
+        )
+
+        entry.session.mediaDelegate = object : GeckoSession.MediaDelegate {
+            override fun onRecordingStatusChanged(
+                session: GeckoSession,
+                devices: Array<GeckoSession.MediaDelegate.RecordingDevice>
+            ) {
+                val cam = devices.any {
+                    it.type == GeckoSession.MediaDelegate.RecordingDevice.Type.CAMERA &&
+                        it.status == GeckoSession.MediaDelegate.RecordingDevice.Status.RECORDING
+                }
+                val mic = devices.any {
+                    it.type == GeckoSession.MediaDelegate.RecordingDevice.Type.MICROPHONE &&
+                        it.status == GeckoSession.MediaDelegate.RecordingDevice.Status.RECORDING
+                }
+                mainHandler.post { callbacks.onRecordingStatusChanged(tabId, cam, mic) }
             }
         }
 
         entry.session.printDelegate = object : GeckoSession.PrintDelegate {
             override fun onPrint(pdfStream: InputStream) {
                 mainHandler.post { callbacks.onPrintPdfStream(tabId, pdfStream) }
+            }
+        }
+
+        // CSS :visited selector support with strict Private & Sandbox isolation (zero leakage).
+        entry.session.historyDelegate = object : GeckoSession.HistoryDelegate {
+            override fun onVisited(
+                session: GeckoSession,
+                url: String,
+                lastVisitedURL: String?,
+                flags: Int
+            ): GeckoResult<Boolean> {
+                if (entry.isPrivate || entry.isSandboxed) {
+                    return GeckoResult.fromValue(false)
+                }
+                return GeckoResult.fromValue(true)
+            }
+
+            override fun getVisited(
+                session: GeckoSession,
+                urls: Array<String>
+            ): GeckoResult<BooleanArray> {
+                return GeckoResult.fromValue(BooleanArray(urls.size) { false })
             }
         }
 
@@ -830,15 +1141,18 @@ object GeckoSessionFactory {
                     GeckoSession.PermissionDelegate.PERMISSION_TRACKING -> {
                         return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
                     }
-                    GeckoSession.PermissionDelegate.PERMISSION_LOCAL_NETWORK_ACCESS -> {
+                    GeckoSession.PermissionDelegate.PERMISSION_LOCAL_NETWORK_ACCESS,
+                    GeckoSession.PermissionDelegate.PERMISSION_LOCAL_DEVICE_ACCESS -> {
                         if (cfg.blockLocalNetworkAccess && !UrlHelper.isLocalhostUrl(entry.currentUrl)) {
                             return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
                         }
                     }
                     GeckoSession.PermissionDelegate.PERMISSION_GEOLOCATION -> {
                         if (entry.isSandboxed) {
-                            callbacks.onSandboxAction(tabId, perm.uri, "Blocked location access")
-                            return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_DENY)
+                            val city = entry.sandboxPersona?.city ?: "Random City"
+                            callbacks.onSandboxAction(tabId, perm.uri, "Stubbed random location ($city)")
+                            // Allow so our sandbox persona JS responds with fake city coordinates (real GPS is never touched).
+                            return GeckoResult.fromValue(GeckoSession.PermissionDelegate.ContentPermission.VALUE_ALLOW)
                         }
                         val result = GeckoResult<Int>()
                         mainHandler.post {
@@ -1061,14 +1375,36 @@ object GeckoSessionFactory {
                 prompt: GeckoSession.PromptDelegate.ChoicePrompt
             ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
                 val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
-                val options = prompt.choices.map { ch ->
-                    ChoicePromptOption(
-                        id = ch.id.orEmpty(),
-                        label = ch.label.orEmpty(),
-                        selected = ch.selected,
-                        disabled = ch.disabled,
-                        isSeparator = ch.separator || !ch.items.isNullOrEmpty()
-                    )
+                val options = buildList {
+                    fun addChoices(arr: Array<GeckoSession.PromptDelegate.ChoicePrompt.Choice>?) {
+                        if (arr == null) return
+                        for (ch in arr) {
+                            val children = ch.items
+                            if (!children.isNullOrEmpty()) {
+                                add(
+                                    ChoicePromptOption(
+                                        id = ch.id.orEmpty(),
+                                        label = ch.label.orEmpty(),
+                                        selected = false,
+                                        disabled = true,
+                                        isSeparator = true
+                                    )
+                                )
+                                addChoices(children)
+                            } else {
+                                add(
+                                    ChoicePromptOption(
+                                        id = ch.id.orEmpty(),
+                                        label = ch.label.orEmpty(),
+                                        selected = ch.selected,
+                                        disabled = ch.disabled,
+                                        isSeparator = ch.separator
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    addChoices(prompt.choices)
                 }
                 val isMultiple = prompt.type == GeckoSession.PromptDelegate.ChoicePrompt.Type.MULTIPLE
                 mainHandler.post {
@@ -1189,6 +1525,273 @@ object GeckoSessionFactory {
                 mainHandler.post {
                     callbacks.onPopupRequest(tabId, target) { allow, _ ->
                         res.complete(prompt.confirm(if (allow) AllowOrDeny.ALLOW else AllowOrDeny.DENY))
+                    }
+                }
+                return res
+            }
+
+            override fun onSharePrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.SharePrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                mainHandler.post {
+                    callbacks.onWebShare(
+                        title = prompt.title.orEmpty(),
+                        text = prompt.text.orEmpty(),
+                        url = prompt.uri.orEmpty()
+                    ) { resultCode ->
+                        res.complete(prompt.confirm(resultCode))
+                    }
+                }
+                return res
+            }
+
+            override fun onRepostConfirmPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.RepostConfirmPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                mainHandler.post {
+                    callbacks.onJsConfirm(
+                        tabId = tabId,
+                        url = entry.currentUrl,
+                        message = "To display this page, Mobcob must resend the form data you submitted earlier.",
+                        handle = object : JsDialogHandle {
+                            override fun confirm(value: String?) {
+                                res.complete(prompt.confirm(AllowOrDeny.ALLOW))
+                            }
+
+                            override fun cancel() {
+                                res.complete(prompt.confirm(AllowOrDeny.DENY))
+                            }
+                        }
+                    )
+                }
+                return res
+            }
+
+            override fun onFolderUploadPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.FolderUploadPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                if (entry.isSandboxed) {
+                    callbacks.onSandboxAction(tabId, entry.currentUrl, "Blocked folder upload (${prompt.directoryName})")
+                    return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.DENY))
+                }
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                mainHandler.post {
+                    callbacks.onJsConfirm(
+                        tabId = tabId,
+                        url = entry.currentUrl,
+                        message = "Upload all files inside the folder \"${prompt.directoryName}\" to this website?",
+                        handle = object : JsDialogHandle {
+                            override fun confirm(value: String?) {
+                                res.complete(prompt.confirm(AllowOrDeny.ALLOW))
+                            }
+
+                            override fun cancel() {
+                                res.complete(prompt.confirm(AllowOrDeny.DENY))
+                            }
+                        }
+                    )
+                }
+                return res
+            }
+
+            override fun onWebAuthnRelatedOriginPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.WebAuthnRelatedOriginPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                val actionWord = if (prompt.isCreate) "create a passkey" else "sign in with a passkey"
+                mainHandler.post {
+                    callbacks.onJsConfirm(
+                        tabId = tabId,
+                        url = entry.currentUrl,
+                        message = "Allow ${prompt.origin} to $actionWord for related domain ${prompt.rpId}?",
+                        handle = object : JsDialogHandle {
+                            override fun confirm(value: String?) {
+                                res.complete(prompt.confirm(AllowOrDeny.ALLOW))
+                            }
+
+                            override fun cancel() {
+                                res.complete(prompt.confirm(AllowOrDeny.DENY))
+                            }
+                        }
+                    )
+                }
+                return res
+            }
+
+            override fun onRedirectPrompt(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.RedirectPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                val target = prompt.targetUri.orEmpty()
+                if (entry.isSandboxed) {
+                    callbacks.onSandboxAction(tabId, target, "Blocked redirect prompt")
+                    return GeckoResult.fromValue(prompt.confirm(AllowOrDeny.DENY))
+                }
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                mainHandler.post {
+                    callbacks.onJsConfirm(
+                        tabId = tabId,
+                        url = entry.currentUrl,
+                        message = "This page wants to redirect to:\n$target\n\nAllow redirect?",
+                        handle = object : JsDialogHandle {
+                            override fun confirm(value: String?) {
+                                res.complete(prompt.confirm(AllowOrDeny.ALLOW))
+                            }
+
+                            override fun cancel() {
+                                res.complete(prompt.confirm(AllowOrDeny.DENY))
+                            }
+                        }
+                    )
+                }
+                return res
+            }
+
+            override fun onSelectIdentityCredentialProvider(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.IdentityCredential.ProviderSelectorPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                if (entry.isSandboxed) {
+                    callbacks.onSandboxAction(tabId, entry.currentUrl, "Blocked FedCM identity provider prompt")
+                    return GeckoResult.fromValue(prompt.dismiss())
+                }
+                val options = prompt.providers.map { p ->
+                    ChoicePromptOption(
+                        id = p.id.toString(),
+                        label = p.name.ifBlank { p.domain },
+                        selected = false,
+                        disabled = false,
+                        isSeparator = false
+                    )
+                }
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                mainHandler.post {
+                    callbacks.onChoicePrompt(
+                        tabId = tabId,
+                        title = "Choose Sign-In Provider",
+                        options = options,
+                        isMultiple = false,
+                        handle = object : ChoiceDialogHandle {
+                            override fun confirm(selectedIds: List<String>) {
+                                val chosen = selectedIds.firstOrNull()?.toIntOrNull()
+                                if (chosen != null) res.complete(prompt.confirm(chosen))
+                                else res.complete(prompt.dismiss())
+                            }
+
+                            override fun cancel() {
+                                res.complete(prompt.dismiss())
+                            }
+                        }
+                    )
+                }
+                return res
+            }
+
+            override fun onSelectIdentityCredentialAccount(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.IdentityCredential.AccountSelectorPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                if (entry.isSandboxed) {
+                    callbacks.onSandboxAction(tabId, entry.currentUrl, "Blocked FedCM account selector")
+                    return GeckoResult.fromValue(prompt.dismiss())
+                }
+                val options = prompt.accounts.map { acc ->
+                    ChoicePromptOption(
+                        id = acc.id.toString(),
+                        label = if (acc.name.isNotBlank() && acc.email.isNotBlank()) "${acc.name} (${acc.email})"
+                        else acc.email.ifBlank { acc.name },
+                        selected = false,
+                        disabled = false,
+                        isSeparator = false
+                    )
+                }
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                mainHandler.post {
+                    callbacks.onChoicePrompt(
+                        tabId = tabId,
+                        title = "Choose Account",
+                        options = options,
+                        isMultiple = false,
+                        handle = object : ChoiceDialogHandle {
+                            override fun confirm(selectedIds: List<String>) {
+                                val chosen = selectedIds.firstOrNull()?.toIntOrNull()
+                                if (chosen != null) res.complete(prompt.confirm(chosen))
+                                else res.complete(prompt.dismiss())
+                            }
+
+                            override fun cancel() {
+                                res.complete(prompt.dismiss())
+                            }
+                        }
+                    )
+                }
+                return res
+            }
+
+            override fun onShowPrivacyPolicyIdentityCredential(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.IdentityCredential.PrivacyPolicyPrompt
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                if (entry.isSandboxed) {
+                    return GeckoResult.fromValue(prompt.confirm(false))
+                }
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                mainHandler.post {
+                    callbacks.onJsConfirm(
+                        tabId = tabId,
+                        url = entry.currentUrl,
+                        message = "Continue signing in to ${prompt.host} with ${prompt.providerDomain}?\nPrivacy Policy: ${prompt.privacyPolicyUrl}",
+                        handle = object : JsDialogHandle {
+                            override fun confirm(value: String?) {
+                                res.complete(prompt.confirm(true))
+                            }
+
+                            override fun cancel() {
+                                res.complete(prompt.confirm(false))
+                            }
+                        }
+                    )
+                }
+                return res
+            }
+
+            override fun onRequestCertificate(
+                session: GeckoSession,
+                prompt: GeckoSession.PromptDelegate.CertificateRequest
+            ): GeckoResult<GeckoSession.PromptDelegate.PromptResponse> {
+                if (entry.isSandboxed) {
+                    callbacks.onSandboxAction(tabId, prompt.host.orEmpty(), "Blocked mTLS client certificate request")
+                    return GeckoResult.fromValue(prompt.dismiss())
+                }
+                var ctx: Context? = entry.attachedViewRef?.get()?.context
+                while (ctx is android.content.ContextWrapper && ctx !is android.app.Activity) {
+                    ctx = ctx.baseContext
+                }
+                val activity = ctx as? android.app.Activity
+                    ?: return GeckoResult.fromValue(prompt.dismiss())
+                val res = GeckoResult<GeckoSession.PromptDelegate.PromptResponse>()
+                mainHandler.post {
+                    runCatching {
+                        android.security.KeyChain.choosePrivateKeyAlias(
+                            activity,
+                            { alias ->
+                                if (alias.isNullOrBlank()) res.complete(prompt.dismiss())
+                                else res.complete(prompt.confirm(alias))
+                            },
+                            null,
+                            prompt.issuers,
+                            prompt.host,
+                            -1,
+                            null
+                        )
+                    }.onFailure {
+                        res.complete(prompt.dismiss())
                     }
                 }
                 return res

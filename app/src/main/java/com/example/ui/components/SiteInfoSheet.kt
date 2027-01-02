@@ -11,7 +11,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.DeleteOutline
@@ -74,7 +77,10 @@ fun SiteInfoSheet(
     onDismiss: () -> Unit,
     onToggleMute: () -> Unit = {},
     onLeaveSandbox: () -> Unit = {},
-    onSelectContainer: (com.example.data.TabContainer) -> Unit = {}
+    onSelectContainer: (com.example.data.TabContainer) -> Unit = {},
+    isCompatMode: Boolean = false,
+    onToggleCompatMode: (Boolean) -> Unit = {},
+    sandboxPersonaLabel: String = ""
 ) {
     val isInternal = UrlHelper.isInternalUrl(tab.url)
     val isHome = tab.url == MOBCOB_HOME_URL
@@ -102,6 +108,7 @@ fun SiteInfoSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = Space.md)
                 .padding(bottom = Space.md),
@@ -270,8 +277,22 @@ fun SiteInfoSheet(
                                 )
                             }
                         }
+                        if (sandboxPersonaLabel.isNotBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(10.dp),
+                                color = Color.White.copy(alpha = 0.16f),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Text(
+                                    text = "Persona: $sandboxPersonaLabel",
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                    color = Color.White,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                        }
                         Text(
-                            text = "Location, Wi-Fi/Connection APIs, WebRTC local IPs, clipboard reads, and unapproved downloads are stubbed/quarantined.",
+                            text = "Real GPS, screen pixels, timezone, CPU/RAM, WebGL GPU, Canvas & Audio are hidden behind this random persona. Clipboard, media, battery & gamepads are blocked. Use a VPN/Orbot proxy in Settings to mask your public IP.",
                             style = MaterialTheme.typography.bodySmall,
                             color = Color.White.copy(alpha = 0.92f)
                         )
@@ -300,15 +321,69 @@ fun SiteInfoSheet(
                     horizontalArrangement = Arrangement.spacedBy(Space.sm)
                 ) {
                     Icon(Icons.Outlined.Shield, contentDescription = null, tint = Color.White)
-                    Text(
-                        text = if (tab.isPrivate) {
-                            "Private tab · ${tab.blockedCount} ads & trackers blocked"
-                        } else {
-                            "${tab.blockedCount} ads & trackers blocked on this tab"
-                        },
-                        style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
-                        color = Color.White
-                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            text = if (tab.isPrivate) {
+                                "Private tab · ${tab.blockedCount} ads & trackers blocked"
+                            } else {
+                                "${tab.blockedCount} ads & trackers blocked on this tab"
+                            },
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = Color.White
+                        )
+                        if (tab.isPrivate) {
+                            Text(
+                                text = "Native Gecko anti-fingerprinting ON · approximate location only (exact GPS blocked) · no history or cookies saved. Use a VPN/Orbot proxy to mask your public IP.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color.White.copy(alpha = 0.88f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Pure Gecko Mode (Zero-Interference for IDEs, WASM & 3D WebGL/WebGPU)
+            if (!isInternal && !tab.isSandboxed) {
+                val compatAccent = if (isCompatMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isCompatMode) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f)
+                    else MaterialTheme.colorScheme.surfaceContainerLow,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .border(
+                            width = if (isCompatMode) 1.5.dp else 1.dp,
+                            color = compatAccent.copy(alpha = if (isCompatMode) 0.55f else 0.35f),
+                            shape = RoundedCornerShape(16.dp)
+                        )
+                        .clip(RoundedCornerShape(16.dp))
+                        .clickable { onToggleCompatMode(!isCompatMode) }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .padding(horizontal = Space.md, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(Space.sm)
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isCompatMode) "Pure Gecko Mode: ON" else "Pure Gecko Mode (Best for IDEs & 3D)",
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (isCompatMode) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface
+                            )
+                            Text(
+                                text = "Turns off ad block & script shields for this site so IDEs (like beyoneer.xyz), Service Workers, WASM & WebGL run 100% natively.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = if (isCompatMode) MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f) else MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        Switch(
+                            checked = isCompatMode,
+                            onCheckedChange = onToggleCompatMode
+                        )
+                    }
                 }
             }
 
@@ -414,9 +489,10 @@ private fun SiteToggleRow(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(10.dp))
+            .heightIn(min = 48.dp)
+            .clip(RoundedCornerShape(12.dp))
             .clickable { onCheckedChange(!checked) }
-            .padding(vertical = 4.dp, horizontal = 2.dp),
+            .padding(vertical = 4.dp, horizontal = 4.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f)) {

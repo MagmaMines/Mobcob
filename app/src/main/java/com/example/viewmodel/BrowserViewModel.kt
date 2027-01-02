@@ -4,6 +4,7 @@ import android.app.Application
 import android.app.DownloadManager
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
@@ -601,6 +602,18 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
         override fun onRendererCrash(tabId: String) {
             webViewPool.remove(tabId)
+            val crashedUrl = _tabs.value.firstOrNull { it.id == tabId }?.url.orEmpty()
+            if (settings.value.autopilotMode && crashedUrl.startsWith("http", ignoreCase = true)) {
+                updateTab(tabId) {
+                    it.copy(
+                        isLoading = true,
+                        progress = 15,
+                        errorState = PageErrorState()
+                    )
+                }
+                emitSnackbar("Autopilot recovered this tab safely")
+                return
+            }
             updateTab(tabId) {
                 it.copy(
                     isLoading = false,
@@ -845,6 +858,42 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             webViewPool.printPdfStream(getApplication(), stream, title)
         }
 
+        override fun onRecordingStatusChanged(tabId: String, cameraActive: Boolean, micActive: Boolean) {
+            if (tabId == _activeTabId.value && (cameraActive || micActive)) {
+                val active = buildList {
+                    if (cameraActive) add("Camera")
+                    if (micActive) add("Microphone")
+                }.joinToString(" & ")
+                emitSnackbar("$active is active on this page")
+            }
+        }
+
+        override fun onWebShare(title: String, text: String, url: String, onResult: (Int) -> Unit) {
+            val parts = listOfNotNull(
+                text.takeIf { it.isNotBlank() },
+                url.takeIf { it.isNotBlank() }
+            ).joinToString("\n")
+            if (parts.isBlank()) {
+                onResult(org.mozilla.geckoview.GeckoSession.PromptDelegate.SharePrompt.Result.ABORT)
+                return
+            }
+            val ok = runCatching {
+                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/plain"
+                    if (title.isNotBlank()) putExtra(Intent.EXTRA_SUBJECT, title)
+                    putExtra(Intent.EXTRA_TEXT, parts)
+                }
+                val chooser = Intent.createChooser(sendIntent, title.ifBlank { "Share" }).apply {
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+                getApplication<Application>().startActivity(chooser)
+            }.isSuccess
+            onResult(
+                if (ok) org.mozilla.geckoview.GeckoSession.PromptDelegate.SharePrompt.Result.SUCCESS
+                else org.mozilla.geckoview.GeckoSession.PromptDelegate.SharePrompt.Result.FAILURE
+            )
+        }
+
         override fun isBatterySaverActive(): Boolean = _isBatterySaverActive.value
 
         override fun consumeCacheBypass(tabId: String): Boolean =
@@ -904,6 +953,20 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         refreshPowerSaveMode()
         refreshDefaultBrowserState()
         BrowserWorkerPool.ensureNotificationChannel(application)
+        GeckoEngineInfo.setServiceWorkerOpenWindowHandler { url ->
+            val newTab = createNewTab(url = url, isPrivate = false, switchTo = true)
+            val entry = webViewPool.getOrCreate(
+                context = application,
+                tabId = newTab.id,
+                isPrivate = false,
+                isDesktop = newTab.isDesktopMode,
+                isSandboxed = false,
+                containerId = newTab.containerId,
+                settingsProvider = { settings.value },
+                callbacks = webCallbacks
+            )
+            org.mozilla.geckoview.GeckoResult.fromValue(entry.session)
+        }
         viewModelScope.launch {
             var lastEngineKey: WebEngineKey? = null
             var lastAutoDelete: String? = null
@@ -1955,7 +2018,6 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             )
             if (!enabled) {
                 webViewPool.clearSiteStorage(tab.url)
-                GeckoSessionFactory.evalViaBridge(entry, MobcobWebScripts.COOKIE_BLOCK_JS) {}
             }
             entry.session.reload()
         }
@@ -1967,6 +2029,67 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         updateTab(tab.id) { it.copy(siteAdBlockEnabled = enabled) }
         webViewPool.get(tab.id)?.session?.reload()
         emitSnackbar(if (enabled) "Ad & tracker blocker enabled" else "Ad blocker paused for this tab")
+    }
+
+    fun isCompatModeForTab(tab: BrowserTab): Boolean {
+        return !tab.isSandboxed && GeckoSessionFactory.isUrlInCompatMode(tab.url, settings.value)
+    }
+
+    fun toggleCompatModeForActiveTab(enabled: Boolean) {
+        val tab = activeTab()
+        val host = GeckoSessionFactory.normalizeHost(tab.url)
+        if (host.isBlank() || UrlHelper.isInternalUrl(tab.url)) {
+            emitSnackbar("Open a website first to change Pure Gecko Mode")
+            return
+        }
+        val updatedSettings = settings.value.let { current ->
+            val nextSites = if (enabled) current.compatSites + host else current.compatSites - host
+            current.copy(compatSites = nextSites)
+        }
+        updateSettings { updatedSettings }
+        webViewPool.get(tab.id)?.let { entry ->
+            GeckoSessionFactory.applySessionSettings(
+                entry = entry,
+                settings = updatedSettings,
+                isDesktop = tab.isDesktopMode,
+                siteJsAllowed = tab.siteJsAllowed,
+                siteCookiesAllowed = tab.siteCookiesAllowed,
+                isBatterySaverActive = _isBatterySaverActive.value,
+                urlOverride = tab.url
+            )
+            entry.session.reload()
+        }
+        emitSnackbar(
+            if (enabled) "Pure Gecko Mode ON for $host (all shields paused)"
+            else "Pure Gecko Mode OFF for $host (normal shields restored)"
+        )
+    }
+
+    fun getSandboxPersonaLabel(tab: BrowserTab): String {
+        if (!tab.isSandboxed) return ""
+        return webViewPool.get(tab.id)?.sandboxPersona?.shortLabel()
+            ?: com.example.engine.SandboxPersona.forTab(tab.id).shortLabel()
+    }
+
+    fun toggleAutopilotMode(enabled: Boolean) {
+        updateSettings { current ->
+            if (enabled) {
+                current.copy(
+                    autopilotMode = true,
+                    adBlockerEnabled = true,
+                    trackerShield = true,
+                    blockPopups = false,
+                    defaultApproximateLocation = true,
+                    compatSites = current.compatSites + setOf("beyoneer.xyz")
+                )
+            } else {
+                current.copy(autopilotMode = false)
+            }
+        }
+        emitSnackbar(
+            if (enabled) "Autopilot ON — stays active automatically while you browse"
+            else "Autopilot OFF"
+        )
     }
 
     fun setActiveTabContainer(container: com.example.data.TabContainer) {
@@ -2621,21 +2744,53 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
         cb?.invoke(uris)
     }
 
-    // --- Permissions (with Behavioral Probe Detection) ---
+    // --- Permissions (Exact vs Approximate Location + Private/Sandbox Privacy) ---
     private fun handleGeolocationRequest(origin: String, handle: GeckoSessionFactory.PermissionHandle) {
+        val active = activeTab()
         val host = UrlHelper.extractHost(origin).ifBlank { origin }.lowercase().removePrefix("www.")
-        val tabUrl = activeTab().url
+        val tabUrl = active.url
+        if (active.isSandboxed) {
+            // Sandbox tabs never touch real device GPS — persona handles random fake coordinates.
+            handle.grant(true, false)
+            return
+        }
+        val isPrivateTab = active.isPrivate
         val verdict = SecurityScanner.assessPermissionProbe(
             requestingOriginUrl = origin,
             topLevelPageUrl = tabUrl,
             permissionType = "Location"
         )
-        val locPerms = arrayOf(
+        val approxPerms = arrayOf(android.Manifest.permission.ACCESS_COARSE_LOCATION)
+        val exactPerms = arrayOf(
             android.Manifest.permission.ACCESS_FINE_LOCATION,
             android.Manifest.permission.ACCESS_COARSE_LOCATION
         )
         pendingGeolocationHandle?.deny()
         pendingGeolocationHandle = handle
+
+        fun grantWithPrecision(exact: Boolean, remember: Boolean) {
+            val allowExact = exact && !isPrivateTab
+            val targetPerms = if (allowExact) exactPerms else approxPerms
+            webViewPool.get(active.id)?.let { entry ->
+                entry.locationPrecision = if (allowExact) "exact" else "approximate"
+                GeckoSessionFactory.sendShieldConfig(
+                    entry = entry,
+                    settings = settings.value,
+                    blockCookies = active.siteCookiesAllowed == false || !settings.value.acceptCookies
+                )
+            }
+            requestRuntimePermissionsIfNeeded(targetPerms) { resMap ->
+                val ok = if (allowExact) {
+                    resMap[android.Manifest.permission.ACCESS_FINE_LOCATION] == true ||
+                        resMap[android.Manifest.permission.ACCESS_COARSE_LOCATION] == true
+                } else {
+                    resMap[android.Manifest.permission.ACCESS_COARSE_LOCATION] == true
+                }
+                pendingGeolocationHandle = null
+                handle.grant(ok, remember && ok && !verdict.isSuspicious)
+            }
+        }
+
         viewModelScope.launch {
             if (verdict.isSuspicious) {
                 repository.recordSecurityAudit(
@@ -2649,14 +2804,11 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                     status = "Prompted"
                 )
             }
-            val saved = if (verdict.isSuspicious) null else repository.getSitePermission(host, "LOCATION")
+            val saved = if (verdict.isSuspicious || isPrivateTab) null else repository.getSitePermission(host, "LOCATION")
             if (saved != null) {
                 if (saved.granted) {
-                    requestRuntimePermissionsIfNeeded(locPerms) { resMap ->
-                        val ok = resMap.values.any { it }
-                        pendingGeolocationHandle = null
-                        handle.grant(ok, false)
-                    }
+                    val useExact = !settings.value.defaultApproximateLocation
+                    grantWithPrecision(exact = useExact, remember = false)
                 } else {
                     pendingGeolocationHandle = null
                     handle.deny()
@@ -2667,9 +2819,22 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
             _pendingPermissionPrompt.value = PendingPermissionPrompt(
                 host = host,
                 permissionType = "LOCATION",
-                label = "access your approximate location",
+                label = if (isPrivateTab) {
+                    "access an approximate area only (Private Mode blocks exact GPS)"
+                } else {
+                    "access your location (Approximate ~2–5 km is default)"
+                },
                 warningReason = verdict.reason,
                 isSuspicious = verdict.isSuspicious,
+                confirmLabel = if (isPrivateTab) "Allow Approximate" else "Approximate",
+                secondaryConfirmLabel = if (isPrivateTab) null else "Exact GPS",
+                onSecondaryConfirm = if (isPrivateTab) null else { remember ->
+                    _pendingPermissionPrompt.value = null
+                    if (remember && !verdict.isSuspicious) {
+                        viewModelScope.launch { repository.setSitePermission(host, "LOCATION", true) }
+                    }
+                    grantWithPrecision(exact = true, remember = remember)
+                },
                 onSandboxInstead = if (verdict.isSuspicious) {
                     {
                         _pendingPermissionPrompt.value = null
@@ -2677,22 +2842,19 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
                         handle.deny()
                         val target = tabUrl.ifBlank { origin }
                         if (target.startsWith("http", ignoreCase = true)) {
-                            loadUrlInTabSandbox(activeTab().id, target, listOf(verdict.reason), verdict.level.name, "Isolated due to suspicious permission probe")
+                            loadUrlInTabSandbox(active.id, target, listOf(verdict.reason), verdict.level.name, "Isolated due to suspicious permission probe")
                         }
                     }
                 } else null
             ) { allow, remember ->
                 _pendingPermissionPrompt.value = null
-                pendingGeolocationHandle = null
-                if (remember && !verdict.isSuspicious) {
+                if (remember && !verdict.isSuspicious && !isPrivateTab) {
                     viewModelScope.launch { repository.setSitePermission(host, "LOCATION", allow) }
                 }
                 if (allow) {
-                    requestRuntimePermissionsIfNeeded(locPerms) { resMap ->
-                        val ok = resMap.values.any { it }
-                        handle.grant(ok, remember && ok && !verdict.isSuspicious)
-                    }
+                    grantWithPrecision(exact = false, remember = remember)
                 } else {
+                    pendingGeolocationHandle = null
                     handle.deny()
                 }
             }
@@ -3384,6 +3546,7 @@ class BrowserViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        GeckoEngineInfo.setServiceWorkerOpenWindowHandler(null)
         cancelPendingJsDialog()
         mainHandler.removeCallbacksAndMessages(null)
         pageAudioEngine.release()

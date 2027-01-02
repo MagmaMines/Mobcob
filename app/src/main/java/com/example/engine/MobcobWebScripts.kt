@@ -37,17 +37,8 @@ object MobcobWebScripts {
         return candidate
     }
 
-    const val COOKIE_BLOCK_JS = """
-        (function(){
-          try {
-            Object.defineProperty(document, 'cookie', {
-              get: function(){ return ''; },
-              set: function(){ return ''; },
-              configurable: true
-            });
-          } catch(e){}
-        })();
-    """
+    // Deprecated: cookie blocking is enforced natively in GeckoView (RFC 6265) without JS overrides.
+    const val COOKIE_BLOCK_JS = ""
 
     const val DIAGNOSTICS_JS = """
         (function(){
@@ -105,7 +96,10 @@ object MobcobWebScripts {
             ['File & Blob API','Storage',function(){ return typeof File==='function' && typeof Blob==='function'; }],
             ['FileReader','Storage',function(){ return typeof FileReader==='function'; }],
             ['File System Access','Storage',function(){ return typeof window.showOpenFilePicker==='function'; }],
+            ['Save File Picker (FSA)','Storage',function(){ return typeof window.showSaveFilePicker==='function'; }],
+            ['Directory Picker (FSA)','Storage',function(){ return typeof window.showDirectoryPicker==='function'; }],
             ['Cookie Store API','Storage',function(){ return !!window.cookieStore; }],
+            ['Web Share canShare()','Device',function(){ return typeof navigator.canShare==='function'; }],
             ['WebAssembly (WASM)','Compute',function(){ return typeof WebAssembly==='object' && typeof WebAssembly.instantiate==='function'; }],
             ['WASM Streaming','Compute',function(){ return typeof WebAssembly==='object' && typeof WebAssembly.compileStreaming==='function'; }],
             ['Web Workers','Compute',function(){ return typeof Worker==='function'; }],
@@ -193,7 +187,67 @@ object MobcobWebScripts {
             ['Selection API','Input',function(){ return typeof Selection==='function'; }],
             ['Input Events','Input',function(){ return typeof InputEvent==='function'; }],
             ['Battery Status API','Hardware',function(){ return typeof navigator.getBattery==='function'; }],
-            ['Global Privacy Control','Security',function(){ return !!navigator.globalPrivacyControl; }]
+            ['Global Privacy Control','Security',function(){ return !!navigator.globalPrivacyControl; }],
+            ['WAI-ARIA / Accessibility','Accessibility',function(){ return 'ariaLabel' in Element.prototype && 'role' in Element.prototype; }],
+            ['WebIDL / EventTarget','DOM',function(){ return typeof EventTarget==='function' && typeof CustomEvent==='function'; }],
+            ['CSS Grid & Subgrid','CSS & Layout',function(){ return !!(window.CSS && CSS.supports && CSS.supports('display: grid') && CSS.supports('grid-template-rows: subgrid')); }],
+            ['CSS Container Queries','CSS & Layout',function(){ return !!(window.CSS && CSS.supports && CSS.supports('container-type: inline-size')); }],
+            ['CSS Custom Properties','CSS & Layout',function(){ return !!(window.CSS && CSS.supports && CSS.supports('--a', '1')); }],
+            ['CSS :has() Selector','CSS & Layout',function(){ return !!(window.CSS && CSS.supports && CSS.supports('selector(:has(*))')); }],
+            ['MathML','Markup',function(){ return typeof MathMLElement==='function'; }],
+            ['ES Import Maps','JS Core',function(){ return !!(window.HTMLScriptElement && HTMLScriptElement.supports && HTMLScriptElement.supports('importmap')); }],
+            ['Unpatched WebRTC Native','W3C Native',function(){ return typeof RTCPeerConnection==='function' && !RTCPeerConnection.__mobcobWrapped; }],
+            ['Unpatched document.cookie','W3C Native',function(){ return !Object.prototype.hasOwnProperty.call(document, 'cookie'); }],
+            ['Unpatched Canvas2D Native','W3C Native',function(){ return typeof CanvasRenderingContext2D==='function' && typeof CanvasRenderingContext2D.prototype.getImageData==='function'; }],
+            ['Unpatched WebAudio Native','W3C Native',function(){ return typeof AudioBuffer==='function' && typeof AudioBuffer.prototype.getChannelData==='function'; }],
+            ['Cross-Frame Realm Access','W3C Native',function(){ return typeof window.top==='object' && typeof window.frames==='object'; }],
+            ['Navigation API','Navigation',function(){ return !!window.navigation; }],
+            ['AbortSignal.timeout','Network',function(){ return typeof AbortSignal==='function' && typeof AbortSignal.timeout==='function'; }],
+            ['Intl.Segmenter','Localization',function(){ return typeof Intl==='object' && typeof Intl.Segmenter==='function'; }],
+            ['CSS Nesting','CSS & Layout',function(){ return !!(window.CSS && CSS.supports && CSS.supports('selector(&)')); }],
+            ['CSS content-visibility','CSS & Layout',function(){ return !!(window.CSS && CSS.supports && CSS.supports('content-visibility: auto')); }],
+            ['CSS Anchor Positioning','CSS & Layout',function(){ return !!(window.CSS && CSS.supports && CSS.supports('anchor-name: --a')); }],
+            ['CSS Scroll-Driven Anim','CSS & Layout',function(){ return !!(window.CSS && CSS.supports && CSS.supports('animation-timeline: scroll()')); }],
+            ['Picture-in-Picture','Media & Audio',function(){ return !!document.pictureInPictureEnabled; }],
+            ['Payment Request API','Security',function(){ return typeof PaymentRequest==='function'; }],
+            ['Web MIDI API','Hardware',function(){ return typeof navigator.requestMIDIAccess==='function'; }],
+            ['Web Bluetooth API','Hardware',function(){ return !!navigator.bluetooth; }],
+            ['WebUSB API','Hardware',function(){ return !!navigator.usb; }],
+            ['WebHID API','Hardware',function(){ return !!navigator.hid; }],
+            ['Web Serial API','Hardware',function(){ return !!navigator.serial; }],
+            ['Web NFC API','Hardware',function(){ return typeof NDEFReader==='function'; }],
+            ['FedCM (IdentityCredential)','Security',function(){ return typeof IdentityCredential==='function'; }],
+            ['DecompressionStream','Network',function(){ return typeof DecompressionStream==='function'; }],
+            ['CSS @layer (Cascade)','CSS & Layout',function(){ return typeof CSSLayerBlockRule==='function'; }],
+            ['CSS @scope','CSS & Layout',function(){ return typeof CSSScopeRule==='function'; }],
+            ['CSS backdrop-filter','CSS & Layout',function(){ return !!(window.CSS && CSS.supports && CSS.supports('backdrop-filter: blur(4px)')); }],
+            ['CSS color-mix() / oklch()','CSS & Layout',function(){ return !!(window.CSS && CSS.supports && CSS.supports('color: color-mix(in oklch, red, blue)')); }],
+            ['CSS light-dark()','CSS & Layout',function(){ return !!(window.CSS && CSS.supports && CSS.supports('color: light-dark(#fff, #000)')); }],
+            ['CSS aspect-ratio','CSS & Layout',function(){ return !!(window.CSS && CSS.supports && CSS.supports('aspect-ratio: 16 / 9')); }],
+            ['CSS @starting-style','CSS & Layout',function(){ return typeof CSSStartingStyleRule==='function'; }],
+            ['URL.canParse()','Network',function(){ return typeof URL==='function' && typeof URL.canParse==='function'; }],
+            ['Promise.withResolvers()','JS Core',function(){ return typeof Promise==='function' && typeof Promise.withResolvers==='function'; }],
+            ['AbortSignal.any()','Network',function(){ return typeof AbortSignal==='function' && typeof AbortSignal.any==='function'; }],
+            ['ClipboardItem API','Device',function(){ return typeof ClipboardItem==='function'; }],
+            ['KeyframeEffect (WAAPI)','Graphics',function(){ return typeof KeyframeEffect==='function'; }],
+            ['CSS.supports()','CSS & Layout',function(){ return !!(window.CSS && typeof CSS.supports==='function'); }],
+            ['Web App Manifest Link','DOM',function(){ return typeof HTMLLinkElement==='function' && 'relList' in HTMLLinkElement.prototype; }],
+            ['Permissions Policy','Security',function(){ return !!(document.featurePolicy || document.permissionsPolicy); }],
+            ['CSS text-wrap: balance','CSS & Layout',function(){ return !!(window.CSS && CSS.supports && CSS.supports('text-wrap: balance')); }],
+            ['CSS font-palette','CSS & Layout',function(){ return !!(window.CSS && CSS.supports && CSS.supports('font-palette: normal')); }],
+            ['CSS scroll-snap-type','CSS & Layout',function(){ return !!(window.CSS && CSS.supports && CSS.supports('scroll-snap-type: x mandatory')); }],
+            ['CSS overscroll-behavior','CSS & Layout',function(){ return !!(window.CSS && CSS.supports && CSS.supports('overscroll-behavior: contain')); }],
+            ['CSS prefers-contrast','CSS & Layout',function(){ return typeof window.matchMedia==='function' && window.matchMedia('(prefers-contrast: no-preference)').media !== 'not all'; }],
+            ['Cross-Doc View Transition','CSS & Layout',function(){ return typeof PageSwapEvent==='function' || typeof PageRevealEvent==='function'; }],
+            ['WebAuthn L3 Capabilities','Security',function(){ return typeof PublicKeyCredential==='function' && typeof PublicKeyCredential.getClientCapabilities==='function'; }],
+            ['Element.checkVisibility()','DOM',function(){ return typeof Element==='function' && typeof Element.prototype.checkVisibility==='function'; }],
+            ['Element.setHTML() Sanitizer','Security',function(){ return typeof Element==='function' && typeof Element.prototype.setHTML==='function'; }],
+            ['Invoker Commands API','DOM',function(){ return typeof HTMLButtonElement==='function' && 'commandForElement' in HTMLButtonElement.prototype; }],
+            ['Object.groupBy()','JS Core',function(){ return typeof Object.groupBy==='function'; }],
+            ['Set Methods (union/inter)','JS Core',function(){ return typeof Set==='function' && typeof Set.prototype.union==='function'; }],
+            ['Iterator Helpers','JS Core',function(){ return typeof Iterator==='function' && typeof Iterator.prototype.map==='function'; }],
+            ['RegExp.escape()','JS Core',function(){ return typeof RegExp.escape==='function'; }],
+            ['High-Res Perf.now()','Performance',function(){ return typeof performance==='object' && typeof performance.now==='function'; }]
           ];
           var items = specs.map(function(s){
             var ok = has(s[2]);
@@ -207,8 +261,10 @@ object MobcobWebScripts {
                     : 'Site must send COOP: same-origin + COEP headers (browser standard)');
             } else if (name === 'Battery Status API') {
               detail = ok
-                ? 'Exposed'
-                : 'Removed by Mozilla Gecko for anti-fingerprinting privacy';
+                ? (navigator.getBattery && navigator.getBattery.__mobcobBridge
+                    ? 'Live (Mobcob real Android BatteryManager bridge · Normal tabs only)'
+                    : 'Exposed natively')
+                : 'Off in Private/Sandbox/Shields or omitted by Mozilla Gecko for anti-fingerprinting';
             } else if (name === 'WebGPU') {
               detail = ok
                 ? 'Active (hardware GPU backend)'
@@ -219,12 +275,34 @@ object MobcobWebScripts {
                 : 'Needs HTTPS secure context (blocked on plain HTTP or data: pages)';
             } else if (name === 'Network Information') {
               detail = ok
-                ? 'Active'
-                : 'Not exposed in GeckoView (also protects Wi-Fi/cellular info)';
-            } else if (name === 'File System Access' || name === 'Cookie Store API') {
+                ? (navigator.connection && navigator.connection.__mobcobBridge
+                    ? 'Live (Mobcob real Android ConnectivityManager bridge · Normal tabs only)'
+                    : 'Active natively')
+                : 'Off in Private/Sandbox/Shields (protects Wi-Fi/cellular info)';
+            } else if (name === 'File System Access' || name === 'Save File Picker (FSA)' || name === 'Directory Picker (FSA)') {
+              detail = ok
+                ? ((window.showOpenFilePicker && window.showOpenFilePicker.__mobcobBridge)
+                    ? 'Live (Mobcob real Android picker & Download Manager bridge)'
+                    : 'Active natively')
+                : 'Enable Chromium Draft API Bridge in Settings → Experimental';
+            } else if (name === 'Cookie Store API') {
+              detail = ok
+                ? ((window.cookieStore && window.cookieStore.__mobcobBridge)
+                    ? 'Live (Mobcob real async document.cookie bridge)'
+                    : 'Active natively')
+                : 'Enable Chromium Draft API Bridge in Settings → Experimental';
+            } else if (name === 'Web Bluetooth API' || name === 'WebUSB API' || name === 'WebHID API' || name === 'Web Serial API' || name === 'Web NFC API') {
               detail = ok
                 ? 'Active'
-                : 'Chromium-only draft API (not shipped in Gecko/Firefox)';
+                : 'Intentionally omitted by Mozilla Gecko for security & privacy (never faked)';
+            } else if (name === 'Web Share API') {
+              detail = ok
+                ? 'Live (wired to Android Share sheet)'
+                : 'Requires HTTPS secure context';
+            } else if (name === 'Notifications API') {
+              detail = ok
+                ? 'Live (wired to Android Notification channel)'
+                : 'Requires HTTPS secure context & notification permission';
             }
             return { name: name, category: s[1], ok: ok, detail: detail };
           });

@@ -103,6 +103,10 @@ class SettingsStore(private val context: Context) {
         val SEARCH_BAR_CUSTOM_COLOR = longPreferencesKey("search_bar_custom_color")
         val EXPERIMENTAL_DESKTOP_CONTROLS = booleanPreferencesKey("experimental_desktop_controls")
         val CUSTOM_SANDBOX_SITES = stringSetPreferencesKey("custom_sandbox_sites")
+        val COMPAT_SITES = stringSetPreferencesKey("compat_sites")
+        val AUTOPILOT_MODE = booleanPreferencesKey("autopilot_mode")
+        val DEFAULT_APPROX_LOCATION = booleanPreferencesKey("default_approx_location")
+        val ENABLE_CHROMIUM_DRAFT_APIS = booleanPreferencesKey("enable_chromium_draft_apis")
         val UX_V3_DEFAULTS_MIGRATED = booleanPreferencesKey("ux_v3_defaults_migrated")
     }
 
@@ -212,7 +216,15 @@ class SettingsStore(private val context: Context) {
             ?.map { it.trim().lowercase() }
             ?.filter { it.isNotBlank() }
             ?.toSet()
-            ?: emptySet()
+            ?: emptySet(),
+        compatSites = prefs[Keys.COMPAT_SITES]
+            ?.map { it.trim().lowercase() }
+            ?.filter { it.isNotBlank() }
+            ?.toSet()
+            ?: emptySet(),
+        autopilotMode = prefs[Keys.AUTOPILOT_MODE] ?: false,
+        defaultApproximateLocation = prefs[Keys.DEFAULT_APPROX_LOCATION] ?: true,
+        enableChromiumDraftApis = prefs[Keys.ENABLE_CHROMIUM_DRAFT_APIS] ?: true
     )
 
     val settingsFlow: Flow<BrowserSettings> = context.mobcobDataStore.data.map { readSettings(it) }
@@ -308,6 +320,13 @@ class SettingsStore(private val context: Context) {
                 .map { it.trim().lowercase() }
                 .filter { it.isNotBlank() }
                 .toSet()
+            prefs[Keys.COMPAT_SITES] = next.compatSites
+                .map { it.trim().lowercase() }
+                .filter { it.isNotBlank() }
+                .toSet()
+            prefs[Keys.AUTOPILOT_MODE] = next.autopilotMode
+            prefs[Keys.DEFAULT_APPROX_LOCATION] = next.defaultApproximateLocation
+            prefs[Keys.ENABLE_CHROMIUM_DRAFT_APIS] = next.enableChromiumDraftApis
             prefs[Keys.UX_V3_DEFAULTS_MIGRATED] = true
         }
     }
